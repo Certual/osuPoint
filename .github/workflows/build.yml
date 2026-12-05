@@ -1,69 +1,106 @@
-name: Build and Release
+name: Build & Release
 
 on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.0.0 or v0.4.1-beta)'
-        required: true
-        default: 'v1.0.0'
+        description: 'Release tag (e.g. v0.6.0). Leave empty to only build and test.'
+        required: false
+        default: ''
       release_title:
         description: 'Release title (optional, defaults to tag)'
         required: false
         default: ''
-      is_prerelease:
-        description: 'Mark as Pre-release (Beta)'
-        required: true
+      draft:
+        description: 'Create draft release'
         type: boolean
-        default: true
+        default: false
+      prerelease:
+        description: 'Mark as prerelease'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build:
+    name: Build & Verify
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Setup MSVC environment
+      - name: Setup MSVC Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      # 1. Build standard non-AVX binary
-      - name: Build Standard
+      - name: Build All Targets
         shell: cmd
-        run: |
-          cl.exe /nologo /O2 /Ob3 /Ot /GL /Gy /Zc:inline /std:c++20 /fp:precise /DNDEBUG /GS- /GR- /EHs-c- /MT /Gw /utf-8 osupoint.cpp osuPoint.res /Fe:osuPoint.exe /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF
-          mkdir dist-standard
-          move osuPoint.exe dist-standard\
+        run: call build.bat ALL
 
-      # 2. Build AVX2 optimized binary
-      - name: Build AVX2
-        shell: cmd
-        run: |
-          cl.exe /nologo /O2 /Ob3 /Ot /GL /Gy /Zc:inline /std:c++20 /arch:AVX2 /fp:precise /DNDEBUG /GS- /GR- /EHs-c- /MT /Gw /utf-8 osupoint.cpp osuPoint.res /Fe:osuPoint.exe /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF
-          mkdir dist-avx2
-          move osuPoint.exe dist-avx2\
+      - name: Run Hardware Golden Vectors Selftest
+        shell: pwsh
+        run: .\osuPoint-dev.exe --selftest
 
-      # 3. Create ZIP archives without version/arch suffixes
-      - name: Create ZIP archives
+      - name: Package Release Archives
         shell: pwsh
         run: |
-          Compress-Archive -Path dist-standard\* -DestinationPath "osuPoint.zip"
-          Compress-Archive -Path dist-avx2\* -DestinationPath "osuPoint-avx2.zip"
+          New-Item -ItemType Directory -Path dist/sse, dist/avx, dist/avx2 -Force | Out-Null
 
-      # 4. Create GitHub Release and upload assets
-      - name: Publish GitHub Release
+          Copy-Item osuPoint-sse.exe dist/sse/osuPoint.exe
+          Compress-Archive -Path dist/sse/* -DestinationPath osuPoint-sse.zip -Force
+
+          Copy-Item osuPoint-avx.exe dist/avx/osuPoint.exe
+          Compress-Archive -Path dist/avx/* -DestinationPath osuPoint-avx.zip -Force
+
+          Copy-Item osuPoint.exe dist/avx2/osuPoint.exe
+          Compress-Archive -Path dist/avx2/* -DestinationPath osuPoint-avx2.zip -Force
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: osuPoint-binaries
+          path: |
+            osuPoint-sse.zip
+            osuPoint-avx.zip
+            osuPoint-avx2.zip
+            osuPoint.exe
+            osuPoint-avx.exe
+            osuPoint-sse.exe
+            osuPoint-dev.exe
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag_name }}
-          name: ${{ inputs.release_title != '' && inputs.release_title || inputs.tag_name }}
-          draft: false
-          prerelease: ${{ inputs.is_prerelease }}
+          tag_name: ${{ (github.event_name == 'workflow_dispatch' && inputs.tag_name != '') && inputs.tag_name || github.ref_name }}
+          name: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_title != '') && inputs.release_title || ((github.event_name == 'workflow_dispatch' && inputs.tag_name != '') && inputs.tag_name || github.ref_name) }}
           files: |
-            osuPoint.zip
+            osuPoint-sse.zip
+            osuPoint-avx.zip
             osuPoint-avx2.zip
+          draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || (contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc')) }}
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -14,7 +14,8 @@ HFONT g_hFontSmall = NULL;
 NOTIFYICONDATAA g_nid = { 0 };
 static HICON s_hCustomIcon = NULL;
 
-HWND btnTabMain = NULL, btnTabSettings = NULL;
+HWND btnTabMain = NULL, btnTabSettings = NULL, btnTabMisc = NULL;
+HWND btnSubTune = NULL, btnSubLook = NULL, btnSubTheme = NULL;
 HWND lblMon = NULL, hCboMon = NULL;
 WNDPROC g_origCboProc = NULL;
 HWND lblPreset = NULL, hCboPreset = NULL, btnSavePreset = NULL, btnDelPreset = NULL;
@@ -25,14 +26,28 @@ HWND chkClipArea = NULL;
 HWND chkPenClick = NULL;
 HWND chkAntiAlias = NULL;
 HWND chkDebugMode = NULL;
+HWND chkOutline = NULL;
+HWND btnOutlineOpacity = NULL;
+HWND btnAreaOpacity = NULL;
+HWND chkUnlockLimits = NULL;
+HWND lblStyle = NULL, hCboStyle = NULL;
+HWND lblBlurType = NULL, hCboBlurType = NULL;
 HWND chkExtrapolate = NULL;
-HWND lblExtraTau = NULL, btnExtraDec = NULL, btnExtraVal = NULL, btnExtraInc = NULL;
+HWND lblExtraLead = NULL, btnExtraDec = NULL, btnExtraVal = NULL, btnExtraInc = NULL;
+HWND lblAntiNoise = NULL, btnAntiNoiseVal = NULL;
+HWND lblMotionFilter = NULL, btnMotionFilterVal = NULL;
 HWND lblPalette = NULL, hCboPalette = NULL, btnPickPalette = NULL, btnSavePalette = NULL, btnDelPalette = NULL;
+HWND lblBaseTheme = NULL, hCboBaseTheme = NULL;
 HWND btnSetBg = NULL, btnClearBg = NULL, chkCopyBgImage = NULL, chkDeleteOldBg = NULL;
 HWND lblOpacity = NULL, btnOpacityDec = NULL, btnOpacityVal = NULL, btnOpacityInc = NULL;
 HWND lblBlur = NULL, btnBlurDec = NULL, btnBlurVal = NULL, btnBlurInc = NULL;
 HWND lblRatioPrec = NULL, btnRatioPrecDec = NULL, btnRatioPrecVal = NULL, btnRatioPrecInc = NULL;
-HWND btnReset = NULL;
+HWND lblSpin = NULL, btnSpinDec = NULL, btnSpinVal = NULL, btnSpinInc = NULL;
+HWND btnReset = NULL, btnHelp = NULL;
+HWND g_hHelpWnd = NULL;
+static WNDPROC s_origEditProc = NULL;
+static WNDPROC g_origDragValProc = NULL;
+TransformConfig g_transformConfig{};
 
 double g_uiScale = 1.0;
 
@@ -488,6 +503,92 @@ void ApplyBgBlur() {
             }
         }
 
+        if (g_bgBlurType == BLUR_ACRYLIC) {
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    uint32_t col = pixels[y * stride + x];
+                    int r = (col >> 16) & 0xFF;
+                    int g = (col >> 8) & 0xFF;
+                    int b = col & 0xFF;
+
+                    uint32_t seed = static_cast<uint32_t>(x * 1973 + y * 9277 + 1023);
+                    seed = (seed ^ 61) ^ (seed >> 16);
+                    seed *= 9;
+                    seed = seed ^ (seed >> 4);
+                    seed *= 0x27d4eb2d;
+                    seed = seed ^ (seed >> 15);
+                    int noise = static_cast<int>(seed & 0x1F) - 15;
+
+                    r = std::clamp(r + noise, 0, 255);
+                    g = std::clamp(g + noise, 0, 255);
+                    b = std::clamp(b + noise, 0, 255);
+
+                    pixels[y * stride + x] = 0xFF000000u | (static_cast<uint32_t>(r) << 16) |
+                                            (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+                }
+            }
+        } else if (g_bgBlurType == BLUR_MOSAIC) {
+            int blockSize = std::clamp(radius, 2, 32);
+            for (int by = 0; by < h; by += blockSize) {
+                for (int bx = 0; bx < w; bx += blockSize) {
+                    int bw = (std::min)(blockSize, w - bx);
+                    int bh = (std::min)(blockSize, h - by);
+                    uint64_t sumR = 0, sumG = 0, sumB = 0;
+                    for (int dy = 0; dy < bh; ++dy) {
+                        for (int dx = 0; dx < bw; ++dx) {
+                            uint32_t c = pixels[(by + dy) * stride + (bx + dx)];
+                            sumR += (c >> 16) & 0xFF;
+                            sumG += (c >> 8) & 0xFF;
+                            sumB += c & 0xFF;
+                        }
+                    }
+                    int count = bw * bh;
+                    uint32_t avgCol = 0xFF000000u |
+                        (static_cast<uint32_t>(sumR / count) << 16) |
+                        (static_cast<uint32_t>(sumG / count) << 8) |
+                        static_cast<uint32_t>(sumB / count);
+                    for (int dy = 0; dy < bh; ++dy) {
+                        for (int dx = 0; dx < bw; ++dx) {
+                            pixels[(by + dy) * stride + (bx + dx)] = avgCol;
+                        }
+                    }
+                }
+            }
+        } else if (g_bgBlurType == BLUR_RADIAL) {
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float maxDist = std::sqrt(cx * cx + cy * cy);
+            std::vector<uint32_t> radTemp(static_cast<size_t>(w) * h);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    float dx = x - cx;
+                    float dy = y - cy;
+                    float dist = std::sqrt(dx * dx + dy * dy);
+                    float factor = (dist / maxDist) * (radius * 0.1f);
+                    int sumR = 0, sumG = 0, sumB = 0;
+                    constexpr int SAMPLES = 6;
+                    for (int s = 0; s < SAMPLES; ++s) {
+                        float t = 1.0f - (static_cast<float>(s) / SAMPLES) * factor;
+                        int sx = std::clamp(static_cast<int>(cx + dx * t), 0, w - 1);
+                        int sy = std::clamp(static_cast<int>(cy + dy * t), 0, h - 1);
+                        uint32_t c = pixels[sy * stride + sx];
+                        sumR += (c >> 16) & 0xFF;
+                        sumG += (c >> 8) & 0xFF;
+                        sumB += c & 0xFF;
+                    }
+                    radTemp[y * w + x] = 0xFF000000u |
+                        (static_cast<uint32_t>(sumR / SAMPLES) << 16) |
+                        (static_cast<uint32_t>(sumG / SAMPLES) << 8) |
+                        static_cast<uint32_t>(sumB / SAMPLES);
+                }
+            }
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    pixels[y * stride + x] = radTemp[y * w + x];
+                }
+            }
+        }
+
         pBmp->UnlockBits(&bmpData);
     }
 
@@ -564,9 +665,41 @@ void UpdateExtrapolateDisplay() {
     }
     if (btnExtraVal) {
         char buf[32];
-        snprintf(buf, sizeof(buf), "%.1f ms", g_extrapolationTau);
+        if (g_extrapolationMm <= 0.0) {
+            snprintf(buf, sizeof(buf), "Off (0.0 mm)");
+        } else if (g_extrapolationMm < 10.0) {
+            snprintf(buf, sizeof(buf), "%.1f mm", g_extrapolationMm);
+        } else {
+            snprintf(buf, sizeof(buf), "%.0f mm", g_extrapolationMm);
+        }
         SetWindowTextA(btnExtraVal, buf);
         InvalidateRect(btnExtraVal, NULL, FALSE);
+    }
+}
+
+void UpdateAntiNoiseDisplay() {
+    if (btnAntiNoiseVal) {
+        char buf[32];
+        if (g_filterPercent <= 0) {
+            snprintf(buf, sizeof(buf), "Off (0%%)");
+        } else {
+            snprintf(buf, sizeof(buf), "%d%%", g_filterPercent);
+        }
+        SetWindowTextA(btnAntiNoiseVal, buf);
+        InvalidateRect(btnAntiNoiseVal, NULL, FALSE);
+    }
+}
+
+void UpdateMotionFilterDisplay() {
+    if (btnMotionFilterVal) {
+        char buf[32];
+        if (g_motionFilterPercent <= 0) {
+            snprintf(buf, sizeof(buf), "Off (0%%)");
+        } else {
+            snprintf(buf, sizeof(buf), "%d%%", g_motionFilterPercent);
+        }
+        SetWindowTextA(btnMotionFilterVal, buf);
+        InvalidateRect(btnMotionFilterVal, NULL, FALSE);
     }
 }
 
@@ -576,6 +709,21 @@ void UpdateRatioPrecisionDisplay() {
         snprintf(buf, sizeof(buf), "%d digits", g_ratioPrecision);
         SetWindowTextA(btnRatioPrecVal, buf);
         InvalidateRect(btnRatioPrecVal, NULL, FALSE);
+    }
+}
+
+void UpdateSpinDisplay() {
+    if (btnSpinVal) {
+        char buf[32];
+        if (g_spinPercent <= 0) {
+            snprintf(buf, sizeof(buf), "Off (Eco)");
+        } else if (g_spinPercent >= 100) {
+            snprintf(buf, sizeof(buf), "100%% (Min Delay)");
+        } else {
+            snprintf(buf, sizeof(buf), "%d%%", g_spinPercent);
+        }
+        SetWindowTextA(btnSpinVal, buf);
+        InvalidateRect(btnSpinVal, NULL, FALSE);
     }
 }
 
@@ -1217,6 +1365,383 @@ static LRESULT CALLBACK CboSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
     return CallWindowProcA(g_origCboProc, hWnd, msg, wParam, lParam);
 }
 
+void SetAcrylicBlur(HWND hwnd, bool enable) {
+    if (!hwnd) return;
+    typedef enum _WINDOWCOMPOSITIONATTRIB {
+        WCA_ACCENT_POLICY = 19
+    } WINDOWCOMPOSITIONATTRIB;
+    typedef enum _ACCENT_STATE {
+        ACCENT_DISABLED = 0,
+        ACCENT_ENABLE_GRADIENT = 1,
+        ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+        ACCENT_ENABLE_BLURBEHIND = 3,
+        ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
+        ACCENT_INVALID_STATE = 5
+    } ACCENT_STATE;
+    typedef struct _ACCENT_POLICY {
+        ACCENT_STATE AccentState;
+        DWORD AccentFlags;
+        DWORD GradientColor;
+        DWORD AnimationId;
+    } ACCENT_POLICY;
+    typedef struct _WINDOWCOMPOSITIONATTRIBDATA {
+        WINDOWCOMPOSITIONATTRIB Attrib;
+        PVOID pvData;
+        SIZE_T cbData;
+    } WINDOWCOMPOSITIONATTRIBDATA;
+    typedef BOOL(WINAPI* pfnSetWindowCompositionAttribute)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
+
+    // Try Windows 11 DWM backdrop attribute first (DWMWA_SYSTEMBACKDROP_TYPE = 38)
+    static const int DWMWA_BACKDROP_TYPE = 38;
+    int backdrop = enable ? 3 : 1;
+    HRESULT hr = DwmSetWindowAttribute(hwnd, (DWORD)DWMWA_BACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    if (SUCCEEDED(hr)) {
+        MARGINS margins = { -1, -1, -1, -1 };
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        return;
+    }
+
+    // Fallback: Windows 10 SetWindowCompositionAttribute
+    static pfnSetWindowCompositionAttribute setWindowCompositionAttribute = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        HMODULE hUser = GetModuleHandleW(L"user32.dll");
+        if (hUser) {
+            setWindowCompositionAttribute = (pfnSetWindowCompositionAttribute)GetProcAddress(hUser, "SetWindowCompositionAttribute");
+        }
+        resolved = true;
+    }
+    if (setWindowCompositionAttribute) {
+        ACCENT_POLICY policy = { 0 };
+        if (enable) {
+            policy.AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND;
+            policy.AccentFlags = 2;
+            policy.GradientColor = g_isLightTheme ? 0x60F3F3F8 : 0x80101014;
+        } else {
+            policy.AccentState = ACCENT_DISABLED;
+        }
+        WINDOWCOMPOSITIONATTRIBDATA data = { WCA_ACCENT_POLICY, &policy, sizeof(policy) };
+        setWindowCompositionAttribute(hwnd, &data);
+    }
+}
+
+static const char* s_manualEntries[] = {
+    "--- AREA ---",
+    "Width / Height: Tablet active area dimensions in millimeters (mm).",
+    "Center X / Center Y: Offset of the area center from tablet origin (mm).",
+    "Rotation: Clockwise rotation angle in degrees (0 - 360).",
+    "Lock Aspect Ratio: Forces area height to maintain monitor aspect ratio.",
+    "Auto Aspect Ratio: Automatically calculates height based on current width.",
+    "Set to Full Area: Resets area dimensions to the maximum tablet surface.",
+    "Lock Drag: Prevents accidental dragging or resizing in the visual area preview.",
+    "Clip Area: Clamps cursor coordinates strictly within the mapped area.",
+    "Pen Click Toggle: Enables or disables tablet pen tip click events.",
+    "",
+    "--- PEN & MOUSE ---",
+    "Soft Edges: Smooths pen cursor boundary transitions near area edges.",
+    "Debug Mode: Renders real-time telemetry, raw input coords, and FPS counters.",
+    "Outline Only: Disables solid area fills and renders modern thin borders.",
+    "Outline Opacity: Adjusts border opacity level (10% - 100%).",
+    "Area Opacity: Adjusts area interior fill opacity (10% - 100%).",
+    "",
+    "--- LATENCY & SMOOTHING ---",
+    "Extrapolate Lead: Predictive kinematic lead in mm to counter display latency.",
+    "Anti-Noise: High-frequency jitter reduction filter (0% - 100%).",
+    "Motion Filter: Dynamic adaptive smoothing curve for fast movements (0% - 100%).",
+    "Low Latency Spin: Multi-threaded high-priority spin-wait polling (0% - 100%).",
+    "",
+    "--- APPEARANCE & THEME ---",
+    "UI Style: Switch between Normal (Classic Solid) and Acrylic (Fluent Blur).",
+    "Blur Type: Choose background blur algorithm: Gaussian, Mosaic, Radial, Acrylic.",
+    "Theme: Select predefined palettes or create and save custom themes.",
+    "Card / Wallpaper Opacity & Blur: Fine-tune glass opacity and background blur.",
+    "",
+    "--- CONTROLS & UNLOCK LIMITS ---",
+    "Unlock Limits: Removes safety clamping on area size, offsets, and filters.",
+    "Drag Values: Hold left mouse button on value buttons and drag left/right to adjust.",
+    "Right-Click Values: Right-click any value button for precise keyboard input.",
+    nullptr
+};
+
+LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int w = rc.right - rc.left;
+        int h = rc.bottom - rc.top;
+
+        HDC memDC = CreateCompatibleDC(hdc);
+        HBITMAP memBm = CreateCompatibleBitmap(hdc, w, h);
+        HGDIOBJ oldBm = SelectObject(memDC, memBm);
+
+        HBRUSH bgBrush = CreateSolidBrush(COLOR_BG);
+        FillRect(memDC, &rc, bgBrush);
+        DeleteObject(bgBrush);
+
+        SetBkMode(memDC, TRANSPARENT);
+        HGDIOBJ oldFont = SelectObject(memDC, g_hFontSmall ? g_hFontSmall : g_hFont);
+
+        const double sc = g_uiScale;
+        auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
+        int x = S(20);
+        int y = S(16);
+        int lineHeight = S(18);
+
+        for (int i = 0; s_manualEntries[i] != nullptr; ++i) {
+            const char* line = s_manualEntries[i];
+            if (!line[0]) {
+                y += S(10);
+                continue;
+            }
+            if (line[0] == '-' && line[1] == '-' && line[2] == '-') {
+                SetTextColor(memDC, g_colorAccent);
+                HFONT oldHdr = (HFONT)SelectObject(memDC, g_hFont);
+                TextOutA(memDC, x, y, line, static_cast<int>(strlen(line)));
+                SelectObject(memDC, oldHdr);
+                y += S(22);
+            } else {
+                SetTextColor(memDC, COLOR_TEXT_MUTED);
+                TextOutA(memDC, x + S(8), y, line, static_cast<int>(strlen(line)));
+                y += lineHeight;
+            }
+        }
+
+        SelectObject(memDC, oldFont);
+        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBm);
+        DeleteObject(memBm);
+        DeleteDC(memDC);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        if (wParam == VK_ESCAPE) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    }
+    case WM_DESTROY: {
+        g_hHelpWnd = NULL;
+        return 0;
+    }
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+void ShowHelpManual(HWND hParent) {
+    if (g_hHelpWnd && IsWindow(g_hHelpWnd)) {
+        SetForegroundWindow(g_hHelpWnd);
+        return;
+    }
+    static bool s_reg = false;
+    HINSTANCE hInst = GetModuleHandle(NULL);
+    if (!s_reg) {
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = HelpWndProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.lpszClassName = "osuPoint_HelpWnd";
+        RegisterClassA(&wc);
+        s_reg = true;
+    }
+
+    const double sc = g_uiScale;
+    auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
+    int w = S(580);
+    int h = S(680);
+
+    RECT parentRc;
+    GetWindowRect(hParent, &parentRc);
+    int x = parentRc.left + ((parentRc.right - parentRc.left) - w) / 2;
+    int y = parentRc.top + ((parentRc.bottom - parentRc.top) - h) / 2;
+
+    g_hHelpWnd = CreateWindowExA(WS_EX_TOPMOST, "osuPoint_HelpWnd", "osu!Point - Manual",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, w, h, hParent, NULL, hInst, NULL);
+
+    if (g_hHelpWnd) {
+        BOOL darkMode = !g_isLightTheme;
+        DwmSetWindowAttribute(g_hHelpWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
+    }
+}
+
+static bool s_isDraggingVal = false;
+static POINT s_dragValStartPt = { 0, 0 };
+
+LRESULT CALLBACK DragValSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    int ctrlId = GetDlgCtrlID(hwnd);
+    switch (msg) {
+    case WM_LBUTTONDOWN: {
+        SetCapture(hwnd);
+        s_isDraggingVal = true;
+        GetCursorPos(&s_dragValStartPt);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        if (s_isDraggingVal && (wParam & MK_LBUTTON)) {
+            POINT pt;
+            GetCursorPos(&pt);
+            int dx = pt.x - s_dragValStartPt.x;
+            int step = static_cast<int>(std::round(6.0 * g_uiScale));
+            if (step < 3) step = 3;
+            if (std::abs(dx) >= step) {
+                int delta = dx / step;
+                s_dragValStartPt.x += delta * step;
+                HWND hParent = GetParent(hwnd);
+                if (delta > 0) {
+                    for (int i = 0; i < delta; ++i) {
+                        SendMessage(hParent, WM_COMMAND, MAKEWPARAM(ctrlId + 1, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+                    }
+                } else if (delta < 0) {
+                    for (int i = 0; i < -delta; ++i) {
+                        SendMessage(hParent, WM_COMMAND, MAKEWPARAM(ctrlId - 1, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+                    }
+                }
+            }
+            return 0;
+        }
+        break;
+    }
+    case WM_LBUTTONUP: {
+        if (s_isDraggingVal) {
+            ReleaseCapture();
+            s_isDraggingVal = false;
+            return 0;
+        }
+        break;
+    }
+    case WM_MOUSEWHEEL: {
+        short zDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+        HWND hParent = GetParent(hwnd);
+        if (zDelta > 0) {
+            SendMessage(hParent, WM_COMMAND, MAKEWPARAM(ctrlId + 1, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+        } else if (zDelta < 0) {
+            SendMessage(hParent, WM_COMMAND, MAKEWPARAM(ctrlId - 1, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+        }
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        HWND hParent = GetParent(hwnd);
+        const char* title = "";
+        const char* label = "";
+        char buf[64] = { 0 };
+
+        switch (ctrlId) {
+        case 1020:
+            title = "Card Opacity";
+            label = "Opacity (%):";
+            snprintf(buf, sizeof(buf), "%d", g_uiOpacity);
+            break;
+        case 1023:
+            title = "Wallpaper Blur";
+            label = "Blur (px):";
+            snprintf(buf, sizeof(buf), "%d", g_bgBlur);
+            break;
+        case 1027:
+            title = "Extrapolate Lead";
+            label = "Extrapolate (mm):";
+            snprintf(buf, sizeof(buf), "%.2f", g_extrapolationMm);
+            break;
+        case 1030:
+            title = "Ratio Decimals";
+            label = "Decimals:";
+            snprintf(buf, sizeof(buf), "%d", g_ratioPrecision);
+            break;
+        case 1035:
+            title = "Low Latency Spin";
+            label = "Low Latency (%):";
+            snprintf(buf, sizeof(buf), "%d", g_spinPercent);
+            break;
+        case 1055:
+            title = "Anti-Noise";
+            label = "Anti-Noise (%):";
+            snprintf(buf, sizeof(buf), "%d", g_filterPercent);
+            break;
+        case 1070:
+            title = "Motion Filter";
+            label = "Motion Filter (%):";
+            snprintf(buf, sizeof(buf), "%d", g_motionFilterPercent);
+            break;
+        }
+
+        if (title[0]) {
+            std::string res = ShowPromptDialog(hParent, title, label, buf);
+            if (!res.empty()) {
+                switch (ctrlId) {
+                case 1020: {
+                    int v = std::atoi(res.c_str());
+                    g_uiOpacity = (std::max)(10, (std::min)(100, v));
+                    UpdateOpacityDisplay();
+                    TriggerBackingRedraw(g_hwnd);
+                    SaveConfig();
+                    break;
+                }
+                case 1023: {
+                    int v = std::atoi(res.c_str());
+                    g_bgBlur = (std::max)(0, (std::min)(100, v));
+                    UpdateBlurDisplay();
+                    ApplyBgBlur();
+                    TriggerBackingRedraw(g_hwnd);
+                    SaveConfig();
+                    break;
+                }
+                case 1027: {
+                    double v = std::atof(res.c_str());
+                    double maxV = g_transformConfig.unlock_limits ? 50.0 : 15.0;
+                    g_extrapolationMm = (std::max)(0.0, (std::min)(maxV, v));
+                    g_transformConfig.extrapolation_mm = g_extrapolationMm;
+                    UpdateExtrapolateDisplay();
+                    SaveConfig();
+                    break;
+                }
+                case 1030: {
+                    int v = std::atoi(res.c_str());
+                    g_ratioPrecision = (std::max)(0, (std::min)(6, v));
+                    UpdateRatioPrecisionDisplay();
+                    UpdateValues();
+                    SaveConfig();
+                    break;
+                }
+                case 1035: {
+                    int v = std::atoi(res.c_str());
+                    int maxV = g_transformConfig.unlock_limits ? 1000 : 100;
+                    g_spinPercent = (std::max)(0, (std::min)(maxV, v));
+                    UpdateSpinDisplay();
+                    SaveConfig();
+                    break;
+                }
+                case 1055: {
+                    int v = std::atoi(res.c_str());
+                    int maxV = g_transformConfig.unlock_limits ? 500 : 100;
+                    g_filterPercent = (std::max)(0, (std::min)(maxV, v));
+                    g_transformConfig.filter_percent = g_filterPercent;
+                    UpdateAntiNoiseDisplay();
+                    SaveConfig();
+                    break;
+                }
+                case 1070: {
+                    int v = std::atoi(res.c_str());
+                    int maxV = g_transformConfig.unlock_limits ? 500 : 100;
+                    g_motionFilterPercent = (std::max)(0, (std::min)(maxV, v));
+                    g_transformConfig.motion_filter_percent = g_motionFilterPercent;
+                    UpdateMotionFilterDisplay();
+                    SaveConfig();
+                    break;
+                }
+                }
+            }
+        }
+        return 0;
+    }
+    }
+    return CallWindowProcA(g_origDragValProc, hwnd, msg, wParam, lParam);
+}
+
 void UpdateAppFonts(int dpi) {
     if (dpi <= 0) dpi = 96;
     if (g_hFont) { DeleteObject(g_hFont); g_hFont = NULL; }
@@ -1244,63 +1769,136 @@ void UpdateAppFonts(int dpi) {
     }
 
     HWND uiControls[] = {
-        btnTabMain, btnTabSettings,
+        btnTabMain, btnTabSettings, btnTabMisc,
+        btnSubTune, btnSubLook, btnSubTheme,
         lblMon, hCboMon,
         lblPreset, hCboPreset, btnSavePreset, btnDelPreset,
         lblW, hW, lblH, hH, lblCX, hCX, lblCY, hCY, lblRot, hRot,
         chkRatio, hRatio, btnAutoRatio, btnArea,
-        chkLockDrag, chkClipArea, chkPenClick, chkAntiAlias, chkDebugMode,
-        chkExtrapolate, lblExtraTau, btnExtraDec, btnExtraVal, btnExtraInc,
-        btnSetBg, btnClearBg, chkCopyBgImage, chkDeleteOldBg, lblOpacity, btnOpacityDec, btnOpacityVal, btnOpacityInc,
-        lblBlur, btnBlurDec, btnBlurVal, btnBlurInc,
-        lblPalette, hCboPalette, btnPickPalette, btnSavePalette, btnDelPalette,
-        lblRatioPrec, btnRatioPrecDec, btnRatioPrecVal, btnRatioPrecInc,
-        btnReset
+        chkLockDrag, chkClipArea, chkPenClick,
+        btnReset,
+        lblExtraLead, btnExtraVal,
+        lblAntiNoise, btnAntiNoiseVal,
+        lblMotionFilter, btnMotionFilterVal,
+        lblSpin, btnSpinVal,
+        lblRatioPrec, btnRatioPrecVal,
+        lblStyle, hCboStyle,
+        lblBlurType, hCboBlurType,
+        lblOpacity, btnOpacityVal,
+        lblBlur, btnBlurVal,
+        chkAntiAlias, btnAreaOpacity,
+        chkOutline, btnOutlineOpacity,
+        btnSetBg, btnClearBg,
+        chkCopyBgImage, chkDeleteOldBg,
+        chkDebugMode,
+        lblPalette, hCboPalette,
+        lblBaseTheme, hCboBaseTheme,
+        btnPickPalette, btnSavePalette, btnDelPalette,
+        btnHelp, chkUnlockLimits
     };
     for (HWND c : uiControls) {
         if (c) {
             bool useSmall = (c == btnAutoRatio || c == btnArea || c == btnSavePreset || c == btnDelPreset ||
-                             c == btnSetBg || c == btnClearBg || c == btnOpacityDec || c == btnOpacityVal ||
-                             c == btnOpacityInc || c == btnBlurDec || c == btnBlurVal || c == btnBlurInc ||
+                             c == btnSetBg || c == btnClearBg ||
                              c == btnPickPalette || c == btnSavePalette || c == btnDelPalette ||
-                             c == btnExtraDec || c == btnExtraVal || c == btnExtraInc ||
-                             c == btnRatioPrecDec || c == btnRatioPrecVal || c == btnRatioPrecInc);
+                             c == btnExtraVal || c == btnAntiNoiseVal || c == btnMotionFilterVal ||
+                             c == btnSpinVal || c == btnRatioPrecVal || c == btnOpacityVal || c == btnBlurVal ||
+                             c == btnOutlineOpacity || c == btnAreaOpacity);
             SendMessage(c, WM_SETFONT, reinterpret_cast<WPARAM>(useSmall ? g_hFontSmall : g_hFont), TRUE);
         }
     }
 }
 
+void SwitchSubTab(int subTabIndex) {
+    g_settingsSubTab = static_cast<SettingsSubTab>(subTabIndex);
+    SwitchTab(1);
+}
+
 void SwitchTab(int tabIndex) {
-    g_activeTab = (tabIndex == 1) ? 1 : 0;
+    if (tabIndex == 2) {
+        g_activeTab = 2;
+    } else {
+        g_activeTab = (tabIndex == 1) ? 1 : 0;
+    }
+    if (g_activeTab != 1) {
+        g_settingsSubTab = SUBTAB_TUNE;
+    }
 
     HWND mainControls[] = {
         lblMon, hCboMon,
         lblPreset, hCboPreset, btnSavePreset, btnDelPreset,
         lblW, hW, lblH, hH, lblCX, hCX, lblCY, hCY, lblRot, hRot,
         chkRatio, hRatio, btnAutoRatio, btnArea,
-        chkLockDrag, chkClipArea, chkPenClick
-    };
-
-    HWND settingsControls[] = {
-        lblPalette, hCboPalette, btnPickPalette, btnSavePalette, btnDelPalette,
-        btnSetBg, btnClearBg, chkCopyBgImage, chkDeleteOldBg, lblOpacity, btnOpacityDec, btnOpacityVal, btnOpacityInc,
-        lblBlur, btnBlurDec, btnBlurVal, btnBlurInc,
-        chkAntiAlias, chkDebugMode,
-        chkExtrapolate, lblExtraTau, btnExtraDec, btnExtraVal, btnExtraInc,
-        lblRatioPrec, btnRatioPrecDec, btnRatioPrecVal, btnRatioPrecInc,
+        chkLockDrag, chkClipArea, chkPenClick,
         btnReset
     };
 
+    HWND tuneControls[] = {
+        lblExtraLead, btnExtraVal,
+        lblAntiNoise, btnAntiNoiseVal,
+        lblMotionFilter, btnMotionFilterVal,
+        lblSpin, btnSpinVal,
+        lblRatioPrec, btnRatioPrecVal
+    };
+
+    HWND lookControls[] = {
+        lblStyle, hCboStyle,
+        lblBlurType, hCboBlurType,
+        lblOpacity, btnOpacityVal,
+        lblBlur, btnBlurVal,
+        chkAntiAlias, btnAreaOpacity,
+        chkOutline, btnOutlineOpacity,
+        btnSetBg, btnClearBg,
+        chkCopyBgImage, chkDeleteOldBg,
+        chkDebugMode
+    };
+
+    HWND themeControls[] = {
+        lblPalette, hCboPalette,
+        lblBaseTheme, hCboBaseTheme,
+        btnPickPalette, btnSavePalette, btnDelPalette
+    };
+
+    HWND miscControls[] = {
+        btnHelp, chkUnlockLimits
+    };
+
+    HWND subTabButtons[] = {
+        btnSubTune, btnSubLook, btnSubTheme
+    };
+
+    for (HWND c : mainControls) { if (c) ShowWindow(c, SW_HIDE); }
+    for (HWND c : tuneControls) { if (c) ShowWindow(c, SW_HIDE); }
+    for (HWND c : lookControls) { if (c) ShowWindow(c, SW_HIDE); }
+    for (HWND c : themeControls) { if (c) ShowWindow(c, SW_HIDE); }
+    for (HWND c : miscControls) { if (c) ShowWindow(c, SW_HIDE); }
+    for (HWND c : subTabButtons) { if (c) ShowWindow(c, SW_HIDE); }
+
     if (g_activeTab == 0) {
-        for (HWND c : settingsControls) { if (c) ShowWindow(c, SW_HIDE); }
         for (HWND c : mainControls) { if (c) ShowWindow(c, SW_SHOW); }
+        if (hRatio && !g_lockRatio) {
+            ShowWindow(hRatio, SW_HIDE);
+        }
+        UpdateStatusText();
+    } else if (g_activeTab == 2) {
+        for (HWND c : miscControls) { if (c) ShowWindow(c, SW_SHOW); }
     } else {
-        for (HWND c : mainControls) { if (c) ShowWindow(c, SW_HIDE); }
-        for (HWND c : settingsControls) { if (c) ShowWindow(c, SW_SHOW); }
+        for (HWND c : subTabButtons) { if (c) ShowWindow(c, SW_SHOW); }
+        if (g_settingsSubTab == SUBTAB_TUNE) {
+            for (HWND c : tuneControls) { if (c) ShowWindow(c, SW_SHOW); }
+        } else if (g_settingsSubTab == SUBTAB_LOOK) {
+            for (HWND c : lookControls) { if (c) ShowWindow(c, SW_SHOW); }
+        } else if (g_settingsSubTab == SUBTAB_THEME) {
+            for (HWND c : themeControls) { if (c) ShowWindow(c, SW_SHOW); }
+        }
     }
 
     if (btnTabMain) InvalidateRect(btnTabMain, NULL, FALSE);
     if (btnTabSettings) InvalidateRect(btnTabSettings, NULL, FALSE);
+    if (btnTabMisc) InvalidateRect(btnTabMisc, NULL, FALSE);
+    if (btnSubTune) InvalidateRect(btnSubTune, NULL, FALSE);
+    if (btnSubLook) InvalidateRect(btnSubLook, NULL, FALSE);
+    if (btnSubTheme) InvalidateRect(btnSubTheme, NULL, FALSE);
 
     const double sc = g_uiScale;
     auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
@@ -1317,15 +1915,12 @@ void RelayoutUI(HWND hwnd) {
         return static_cast<int>(std::round(v * sc));
     };
 
-    if (hCboMon) {
-        SendMessage(hCboMon, CB_SETDROPPEDWIDTH, 0, 0);
-    }
-    if (hCboPreset) {
-        SendMessage(hCboPreset, CB_SETDROPPEDWIDTH, 0, 0);
-    }
-    if (hCboPalette) {
-        SendMessage(hCboPalette, CB_SETDROPPEDWIDTH, 0, 0);
-    }
+    if (hCboMon) SendMessage(hCboMon, CB_SETDROPPEDWIDTH, 0, 0);
+    if (hCboPreset) SendMessage(hCboPreset, CB_SETDROPPEDWIDTH, 0, 0);
+    if (hCboPalette) SendMessage(hCboPalette, CB_SETDROPPEDWIDTH, 0, 0);
+    if (hCboStyle) SendMessage(hCboStyle, CB_SETDROPPEDWIDTH, 0, 0);
+    if (hCboBlurType) SendMessage(hCboBlurType, CB_SETDROPPEDWIDTH, 0, 0);
+    if (hCboBaseTheme) SendMessage(hCboBaseTheme, CB_SETDROPPEDWIDTH, 0, 0);
 
     struct LayoutItem {
         HWND hwnd;
@@ -1333,98 +1928,85 @@ void RelayoutUI(HWND hwnd) {
     };
 
     LayoutItem items[] = {
-        // Tab switcher
-        { btnTabMain,      18,  18, 138,  24 },
-        { btnTabSettings, 160,  18, 138,  24 },
+        // [ 0.. 2] Main Tabs
+        { btnTabMain,        18,  18,  90, 24 },
+        { btnTabSettings,   113,  18,  90, 24 },
+        { btnTabMisc,       208,  18,  90, 24 },
 
-        // --- TAB 0: AREA CONTROLS ---
-        // Display
-        { lblMon,         18,  49,  55,  20 },
-        { hCboMon,        76,  47, 222, 140 },
+        // [ 3..25] Area Tab Controls
+        { lblMon,            18,  49,  56, 20 },
+        { hCboMon,           78,  47, 220, 140 },
+        { lblPreset,         18,  75,  56, 20 },
+        { hCboPreset,        78,  73, 126, 140 },
+        { btnSavePreset,    208,  73,  43, 24 },
+        { btnDelPreset,     255,  73,  43, 24 },
+        { lblW,              18, 105,  24, 20 },
+        { hW,                44, 103, 110, 24 },
+        { lblH,             162, 105,  24, 20 },
+        { hH,               188, 103, 110, 24 },
+        { lblCX,             18, 133,  24, 20 },
+        { hCX,               44, 131, 110, 24 },
+        { lblCY,            162, 133,  24, 20 },
+        { hCY,              188, 131, 110, 24 },
+        { lblRot,            18, 161,  24, 20 },
+        { hRot,              44, 159, 110, 24 },
+        { chkRatio,          18, 187,  56, 24 },
+        { hRatio,            78, 187,  66, 24 },
+        { btnAutoRatio,     148, 187,  73, 24 },
+        { btnArea,          225, 187,  73, 24 },
+        { chkLockDrag,       18, 218,  56, 22 },
+        { chkClipArea,       78, 218,  56, 22 },
+        { chkPenClick,      138, 218,  56, 22 },
+        { btnReset,         202, 217,  96, 24 },
 
-        // Presets
-        { lblPreset,      18,  75,  55,  20 },
-        { hCboPreset,     76,  73, 130, 140 },
-        { btnSavePreset, 210,  73,  42,  24 },
-        { btnDelPreset,  256,  73,  42,  24 },
+        // [27..29] Settings SubTabs
+        { btnSubTune,        18,  48,  90, 22 },
+        { btnSubLook,       113,  48,  90, 22 },
+        { btnSubTheme,      208,  48,  90, 22 },
 
-        // Numeric area fields
-        { lblW,           18, 103,  92,  20 },
-        { hW,            112, 101, 186,  24 },
+        // [30..39] Tune SubTab Controls
+        { lblExtraLead,      18,  82,  88, 20 },
+        { btnExtraVal,      112,  80, 124, 22 },
+        { lblAntiNoise,      18, 110,  88, 20 },
+        { btnAntiNoiseVal,  112, 108, 124, 22 },
+        { lblMotionFilter,   18, 138,  88, 20 },
+        { btnMotionFilterVal, 112, 136, 124, 22 },
+        { lblSpin,           18, 166,  88, 20 },
+        { btnSpinVal,       112, 164, 124, 22 },
+        { lblRatioPrec,      18, 194,  88, 20 },
+        { btnRatioPrecVal,  112, 192, 124, 22 },
 
-        { lblH,           18, 129,  92,  20 },
-        { hH,            112, 127, 186,  24 },
+        // [40..56] Look SubTab Controls
+        { lblStyle,          18,  80,  44, 20 },
+        { hCboStyle,         66,  78,  88, 120 },
+        { lblBlurType,      162,  80,  58, 20 },
+        { hCboBlurType,     224,  78,  74, 120 },
+        { lblOpacity,        18, 108,  44, 20 },
+        { btnOpacityVal,     66, 106,  88, 22 },
+        { lblBlur,          162, 108,  58, 20 },
+        { btnBlurVal,       224, 106,  74, 22 },
+        { chkAntiAlias,      18, 134, 136, 22 },
+        { btnAreaOpacity,   162, 134, 136, 22 },
+        { chkOutline,        18, 158, 136, 22 },
+        { btnOutlineOpacity,162, 158, 136, 22 },
+        { btnSetBg,          18, 186, 136, 24 },
+        { btnClearBg,       162, 186, 136, 24 },
+        { chkCopyBgImage,    18, 216, 136, 22 },
+        { chkDeleteOldBg,   162, 216, 136, 22 },
+        { chkDebugMode,      18, 242, 136, 22 },
 
-        { lblCX,          18, 155,  92,  20 },
-        { hCX,           112, 153, 186,  24 },
+        // [57..63] Theme SubTab Controls
+        { lblPalette,        18,  82,  56, 20 },
+        { hCboPalette,       78,  80, 220, 140 },
+        { lblBaseTheme,      18, 110,  56, 20 },
+        { hCboBaseTheme,     78, 108, 120, 140 },
+        { btnPickPalette,    18, 140,  90, 24 },
+        { btnSavePalette,   113, 140,  90, 24 },
+        { btnDelPalette,    208, 140,  90, 24 },
 
-        { lblCY,          18, 181,  92,  20 },
-        { hCY,           112, 179, 186,  24 },
-
-        { lblRot,         18, 207,  92,  20 },
-        { hRot,          112, 205, 186,  24 },
-
-        // Ratio group
-        { chkRatio,       18, 233,  54,  24 },
-        { hRatio,         76, 233,  68,  24 },
-        { btnAutoRatio,  148, 233,  72,  24 },
-        { btnArea,       224, 233,  74,  24 },
-
-        // Checkboxes: Lock Area & Clip Area
-        { chkLockDrag,    18, 261, 136,  22 },
-        { chkClipArea,   160, 261, 138,  22 },
-
-        // Checkbox: Pen Click
-        { chkPenClick,    18, 287, 280,  22 },
-
-        // --- TAB 1: SETTINGS CONTROLS ---
-        // Theme / Palette selector
-        { lblPalette,     18,  49,  55,  20 },
-        { hCboPalette,    76,  47, 140, 140 },
-        { btnPickPalette,220,  47,  78,  24 },
-
-        { btnSavePalette, 76,  74, 108,  24 },
-        { btnDelPalette, 190,  74, 108,  24 },
-
-        // Background Image
-        { btnSetBg,       18, 104, 138,  24 },
-        { btnClearBg,    160, 104, 138,  24 },
-
-        // Background Image Copy & Delete Options
-        { chkCopyBgImage, 18, 130, 136,  20 },
-        { chkDeleteOldBg,160, 130, 138,  20 },
-
-        // Opacity
-        { lblOpacity,     18, 154,  64,  20 },
-        { btnOpacityDec,  86, 152,  40,  22 },
-        { btnOpacityVal, 130, 152, 120,  22 },
-        { btnOpacityInc, 254, 152,  44,  22 },
-
-        // Blur
-        { lblBlur,        18, 180,  64,  20 },
-        { btnBlurDec,     86, 178,  40,  22 },
-        { btnBlurVal,    130, 178, 120,  22 },
-        { btnBlurInc,    254, 178,  44,  22 },
-
-        // Checkboxes: Smooth AA & Debug Mode
-        { chkAntiAlias,   18, 204, 136,  22 },
-        { chkDebugMode,  160, 204, 138,  22 },
-
-        // Kinematic Extrapolation: Toggle and Tau ms adjustment
-        { chkExtrapolate, 18, 230, 108,  22 },
-        { lblExtraTau,   130, 232,  34,  18 },
-        { btnExtraDec,   166, 230,  32,  22 },
-        { btnExtraVal,   202, 230,  60,  22 },
-        { btnExtraInc,   266, 230,  32,  22 },
-
-        // Ratio Precision
-        { lblRatioPrec,   18, 256, 140,  18 },
-        { btnRatioPrecDec,166, 254,  32,  22 },
-        { btnRatioPrecVal,202, 254,  60,  22 },
-        { btnRatioPrecInc,266, 254,  32,  22 },
-
-        // Full Area Reset Button
-        { btnReset,       18, 280, 280,  24 }
+        // [64..65] Misc Tab Controls
+        { btnHelp,           18,  48, 136, 24 },
+        { chkUnlockLimits,  162,  49, 136, 22 }
     };
 
     HDWP hdwp = BeginDeferWindowPos(static_cast<int>(sizeof(items) / sizeof(items[0])));
@@ -1453,8 +2035,22 @@ void UpdateStatusText() noexcept {
 
     static std::string s_conflict = "";
     static int s_conflictTicks = 0;
-    if (++s_conflictTicks >= 4) {
+    static bool s_checkedSharedMode = false;
+    const bool isConnected = (g_hDevice.load(std::memory_order_acquire) != INVALID_HANDLE_VALUE);
+    const bool isShared = g_sharedModeFallback.load(std::memory_order_relaxed);
+
+    if (isConnected && !isShared) {
+        s_conflict.clear();
+        s_checkedSharedMode = false;
         s_conflictTicks = 0;
+    } else if (!isConnected) {
+        s_checkedSharedMode = false;
+        if (++s_conflictTicks >= 10) {
+            s_conflictTicks = 0;
+            s_conflict = GetConflictingDriverProcess();
+        }
+    } else if (isShared && !s_checkedSharedMode) {
+        s_checkedSharedMode = true;
         s_conflict = GetConflictingDriverProcess();
     }
 
@@ -1494,21 +2090,43 @@ void UpdateStatusText() noexcept {
         double dedupPct = (w_ok > 0) ? (dedup * 100.0 / w_ok) : 0.0;
         
         uint32_t lat_p50 = 0, lat_p99 = 0, lat_max = 0, lat_min = 0;
-        g_latencyStats.Compute(lat_p50, lat_p99, lat_max, lat_min);
-
-        uint32_t jit_stddev = 0, jit_avgintv = 0;
-        g_jitterStats.Compute(jit_stddev, jit_avgintv);
-        uint32_t jit = g_jitterStats.GetJitterUs();
-        if (jit == 0 && jit_stddev > 0) jit = jit_stddev;
+        uint32_t jit = 0;
 
         if (g_debugMode) {
-            snprintf(title, sizeof(title), "%s | %.0f Hz (EP%d) | lat:%uus/%uus | jit:\xC2\xB1%uus | ok:%.1fk rej:%llu | err:%lu",
-                     g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, lat_p99, jit, w_ok / 1000.0, w_rej, lastErr);
+            g_latencyStats.Compute(lat_p50, lat_p99, lat_max, lat_min);
+
+            uint32_t jit_stddev = 0, jit_avgintv = 0;
+            g_jitterStats.Compute(jit_stddev, jit_avgintv);
+            jit = g_jitterStats.GetJitterUs();
+            if (jit == 0 && jit_stddev > 0) jit = jit_stddev;
+
+            double pjitNs = GetPointJitLastNs();
+            if (IsPointJitActive() && pjitNs > 0.0) {
+                snprintf(title, sizeof(title), "%s [PointJIT %.0fns] | %.0f Hz (EP%d) | lat:%uus | jit:\xC2\xB1%uus",
+                         g_spec.name.c_str(), pjitNs, s_hzEma, bestEp, lat_p50, jit);
+            } else if (IsPointJitActive()) {
+                snprintf(title, sizeof(title), "%s [PointJIT] | %.0f Hz (EP%d) | lat:%uus | jit:\xC2\xB1%uus",
+                         g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, jit);
+            } else {
+                snprintf(title, sizeof(title), "%s | %.0f Hz (EP%d) | lat:%uus/%uus | jit:\xC2\xB1%uus | ok:%.1fk rej:%llu | err:%lu",
+                         g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, lat_p99, jit, w_ok / 1000.0, w_rej, lastErr);
+            }
             snprintf(tip, sizeof(tip), "%s | %.0f Hz (EP%d) | lat:%uus | jit:\xC2\xB1%uus | ok:%.1fk",
                      g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, jit, w_ok / 1000.0);
         } else {
-            snprintf(title, sizeof(title), "%s", g_spec.name.c_str());
-            snprintf(tip, sizeof(tip), "%s", g_spec.name.c_str());
+            if (IsPointJitActive()) {
+                double ns = GetPointJitLastNs();
+                if (ns > 0.0) {
+                    snprintf(title, sizeof(title), "%s [PointJIT %.0fns]", g_spec.name.c_str(), ns);
+                    snprintf(tip, sizeof(tip), "%s | PointJIT: %.0fns", g_spec.name.c_str(), ns);
+                } else {
+                    snprintf(title, sizeof(title), "%s [PointJIT Active]", g_spec.name.c_str());
+                    snprintf(tip, sizeof(tip), "%s | PointJIT Active", g_spec.name.c_str());
+                }
+            } else {
+                snprintf(title, sizeof(title), "%s", g_spec.name.c_str());
+                snprintf(tip, sizeof(tip), "%s", g_spec.name.c_str());
+            }
         }
                  
         if (g_debugMode) {
@@ -1553,8 +2171,12 @@ void UpdateStatusText() noexcept {
             CompactPenSample cur = g_livePen.current;
             ct.penRawX = cur.raw_x;
             ct.penRawY = cur.raw_y;
-            ct.penPx = cur.px;
-            ct.penPy = cur.py;
+            ct.penSiX = cur.si_x;
+            ct.penSiY = cur.si_y;
+            int monW = (ct.monW > 0) ? ct.monW : 1920;
+            int monH = (ct.monH > 0) ? ct.monH : 1080;
+            ct.penPx = static_cast<int32_t>((static_cast<int64_t>(cur.si_x) * monW + 32767) / 65535);
+            ct.penPy = static_cast<int32_t>((static_cast<int64_t>(cur.si_y) * monH + 32767) / 65535);
             ct.penUn = cur.un;
             ct.penVn = cur.vn;
             ct.penPressure = cur.pressure;
@@ -1570,8 +2192,8 @@ void UpdateStatusText() noexcept {
                 const auto& hs = g_livePen.history[slot];
                 ct.history[i].rx = hs.raw_x;
                 ct.history[i].ry = hs.raw_y;
-                ct.history[i].px = hs.px;
-                ct.history[i].py = hs.py;
+                ct.history[i].px = static_cast<int32_t>((static_cast<int64_t>(hs.si_x) * monW + 32767) / 65535);
+                ct.history[i].py = static_cast<int32_t>((static_cast<int64_t>(hs.si_y) * monH + 32767) / 65535);
                 ct.history[i].p = hs.pressure;
                 ct.history[i].tip = (hs.tip != 0);
             }
@@ -1594,8 +2216,13 @@ void UpdateStatusText() noexcept {
     }
 
     else {
-        snprintf(title, sizeof(title), "osu!Point - [Waiting for tablet...]");
-        snprintf(tip, sizeof(tip), "osu!Point - Waiting for tablet...");
+        if (IsPointJitActive()) {
+            snprintf(title, sizeof(title), "osu!Point [PointJIT Active] - [Waiting for tablet...]");
+            snprintf(tip, sizeof(tip), "osu!Point [PointJIT Active] - Waiting for tablet...");
+        } else {
+            snprintf(title, sizeof(title), "osu!Point - [Waiting for tablet...]");
+            snprintf(tip, sizeof(tip), "osu!Point - Waiting for tablet...");
+        }
         if (g_debugMode) {
             SetConsoleTitleA("osu!Point Debug - Waiting for tablet...");
             ConsoleTelemetry ct;
@@ -1625,8 +2252,12 @@ void UpdateStatusText() noexcept {
     }
 
     SetWindowTextIfChanged(g_hwnd, title);
-    strncpy_s(g_nid.szTip, sizeof(g_nid.szTip), tip, _TRUNCATE);
-    Shell_NotifyIconA(NIM_MODIFY, &g_nid);
+    static char s_lastTrayTip[128] = "";
+    if (strncmp(s_lastTrayTip, tip, sizeof(s_lastTrayTip) - 1) != 0) {
+        strncpy_s(s_lastTrayTip, sizeof(s_lastTrayTip), tip, _TRUNCATE);
+        strncpy_s(g_nid.szTip, sizeof(g_nid.szTip), tip, _TRUNCATE);
+        Shell_NotifyIconA(NIM_MODIFY, &g_nid);
+    }
 }
 
 static std::string GetComboSelectedText(HWND hCbo) {
@@ -1665,18 +2296,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     if (msg == WM_DEVICECHANGE) {
-        if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE) {
+        if (wParam == DBT_DEVICEARRIVAL) {
+            if (g_hDevice.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE && g_hDeviceChangeEvent) {
+                SetEvent(g_hDeviceChangeEvent);
+            }
+        } else if (wParam == DBT_DEVICEREMOVECOMPLETE) {
             auto* di = reinterpret_cast<PDEV_BROADCAST_DEVICEINTERFACE_A>(lParam);
-            if (di && di->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE) {
-                if (wParam == DBT_DEVICEREMOVECOMPLETE) {
+            if (di && di->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE && di->dbcc_name[0] != '\0') {
+                char vidPidTag[32];
+                snprintf(vidPidTag, sizeof(vidPidTag), "vid_%04x&pid_%04x", g_spec.vid, g_spec.pid);
+                std::string removedLower = ToLower(di->dbcc_name);
+                if (removedLower.find(vidPidTag) != std::string::npos) {
                     extern char g_removedPath[260];
                     extern std::atomic<bool> g_removalPending;
                     strncpy_s(g_removedPath, sizeof(g_removedPath), di->dbcc_name, _TRUNCATE);
                     g_removalPending.store(true, std::memory_order_release);
+                    if (g_hDeviceChangeEvent) {
+                        SetEvent(g_hDeviceChangeEvent);
+                    }
                 }
-            }
-            if (g_hDeviceChangeEvent) {
-                SetEvent(g_hDeviceChangeEvent);
             }
         }
         return TRUE;
@@ -1693,6 +2331,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_TIMER && wParam == 1) {
         CheckConfigFileReload();
+        CheckPointJitIpcUpdates();
         UpdateStatusText();
         return 0;
     }
@@ -1876,6 +2515,99 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SwitchTab(1);
             return 0;
         }
+        if (LOWORD(wParam) == 1052) {
+            SwitchTab(2);
+            return 0;
+        }
+        if (LOWORD(wParam) == 1046) {
+            SwitchSubTab(0);
+            return 0;
+        }
+        if (LOWORD(wParam) == 1047) {
+            SwitchSubTab(1);
+            return 0;
+        }
+        if (LOWORD(wParam) == 1048) {
+            SwitchSubTab(2);
+            return 0;
+        }
+        if (LOWORD(wParam) == 1043) {
+            ShowHelpManual(hwnd);
+            return 0;
+        }
+        if (LOWORD(wParam) == 1053) {
+            g_uiOutline = !g_uiOutline;
+            if (chkOutline) InvalidateRect(chkOutline, NULL, FALSE);
+            SaveConfig();
+            TriggerBackingRedraw(hwnd);
+        }
+        if (LOWORD(wParam) == 1057) {
+            g_transformConfig.unlock_limits = !g_transformConfig.unlock_limits;
+            g_unlockLimits = g_transformConfig.unlock_limits;
+            if (chkUnlockLimits) InvalidateRect(chkUnlockLimits, NULL, FALSE);
+            SaveConfig();
+        }
+        if (LOWORD(wParam) == 1058) {
+            g_uiOutlineOpacity = (g_uiOutlineOpacity != 0 ? 0 : 1);
+            if (btnOutlineOpacity) InvalidateRect(btnOutlineOpacity, NULL, FALSE);
+            SaveConfig();
+            TriggerBackingRedraw(hwnd);
+        }
+        if (LOWORD(wParam) == 1064) {
+            g_uiAreaOpacity = (g_uiAreaOpacity != 0 ? 0 : 1);
+            if (btnAreaOpacity) InvalidateRect(btnAreaOpacity, NULL, FALSE);
+            SaveConfig();
+            TriggerBackingRedraw(hwnd);
+        }
+        if (HIWORD(wParam) == CBN_SELCHANGE && reinterpret_cast<HWND>(lParam) == hCboStyle) {
+            int sel = static_cast<int>(SendMessage(hCboStyle, CB_GETCURSEL, 0, 0));
+            if (sel >= 0) {
+                g_uiStyle = sel;
+                SetAcrylicBlur(hwnd, g_uiStyle == UI_STYLE_ACRYLIC);
+                SaveConfig();
+                TriggerBackingRedraw(hwnd);
+            }
+        }
+        if (HIWORD(wParam) == CBN_SELCHANGE && reinterpret_cast<HWND>(lParam) == hCboBlurType) {
+            int sel = static_cast<int>(SendMessage(hCboBlurType, CB_GETCURSEL, 0, 0));
+            if (sel >= 0) {
+                g_bgBlurType = sel;
+                ApplyBgBlur();
+                SaveConfig();
+                TriggerBackingRedraw(hwnd);
+            }
+        }
+        if (HIWORD(wParam) == CBN_SELCHANGE && reinterpret_cast<HWND>(lParam) == hCboBaseTheme) {
+            int sel = static_cast<int>(SendMessage(hCboBaseTheme, CB_GETCURSEL, 0, 0));
+            if (sel >= 0) {
+                g_themeBase = (sel == 2 ? "Light" : (sel == 1 ? "Dark" : "System"));
+                UpdateSystemAccentPalette();
+                SaveConfig();
+                TriggerBackingRedraw(hwnd);
+            }
+        }
+        if (LOWORD(wParam) == 1054) g_filterPercent = (std::max)(0, g_filterPercent - 5);
+        if (LOWORD(wParam) == 1055) g_filterPercent = (g_filterPercent == 0) ? 20 : 0;
+        if (LOWORD(wParam) == 1056) {
+            int maxV = g_transformConfig.unlock_limits ? 500 : 100;
+            g_filterPercent = (std::min)(maxV, g_filterPercent + 5);
+        }
+        if (LOWORD(wParam) >= 1054 && LOWORD(wParam) <= 1056) {
+            g_transformConfig.filter_percent = g_filterPercent;
+            UpdateAntiNoiseDisplay();
+            SaveConfig();
+        }
+        if (LOWORD(wParam) == 1069) g_motionFilterPercent = (std::max)(0, g_motionFilterPercent - 5);
+        if (LOWORD(wParam) == 1070) g_motionFilterPercent = (g_motionFilterPercent == 0) ? 20 : 0;
+        if (LOWORD(wParam) == 1071) {
+            int maxV = g_transformConfig.unlock_limits ? 500 : 100;
+            g_motionFilterPercent = (std::min)(maxV, g_motionFilterPercent + 5);
+        }
+        if (LOWORD(wParam) >= 1069 && LOWORD(wParam) <= 1071) {
+            g_transformConfig.motion_filter_percent = g_motionFilterPercent;
+            UpdateMotionFilterDisplay();
+            SaveConfig();
+        }
         if (HIWORD(wParam) == CBN_SELCHANGE && reinterpret_cast<HWND>(lParam) == hCboMon) {
             int sel = static_cast<int>(SendMessage(hCboMon, CB_GETCURSEL, 0, 0));
             if (sel >= 0 && sel < static_cast<int>(g_monitors.size())) {
@@ -1936,7 +2668,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (LOWORD(wParam) == 1025) {
             g_extrapolation = !g_extrapolation;
             if (chkExtrapolate) InvalidateRect(chkExtrapolate, NULL, FALSE);
-            SaveConfig();
+            UpdateValues();
         }
         if (LOWORD(wParam) == 1010) {
             std::string pBuf = GetComboSelectedText(hCboPreset);
@@ -2034,11 +2766,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ApplyBgBlur();
             TriggerBackingRedraw(hwnd);
         }
-        if (LOWORD(wParam) == 1026) g_extrapolationTau = (std::max)(1.0, g_extrapolationTau - 0.5);
-        if (LOWORD(wParam) == 1027) g_extrapolationTau = 2.5;
-        if (LOWORD(wParam) == 1028) g_extrapolationTau = (std::min)(5.0, g_extrapolationTau + 0.5);
+        if (LOWORD(wParam) == 1026) g_extrapolationMm = (std::max)(0.0, g_extrapolationMm - (g_transformConfig.unlock_limits ? 1.0 : 0.5));
+        if (LOWORD(wParam) == 1027) g_extrapolationMm = (g_extrapolationMm == 0.0) ? 1.5 : 0.0;
+        if (LOWORD(wParam) == 1028) {
+            double maxV = g_transformConfig.unlock_limits ? 50.0 : 15.0;
+            g_extrapolationMm = (std::min)(maxV, g_extrapolationMm + (g_transformConfig.unlock_limits ? 1.0 : 0.5));
+        }
         if (LOWORD(wParam) >= 1026 && LOWORD(wParam) <= 1028) {
+            g_transformConfig.extrapolation_mm = g_extrapolationMm;
             UpdateExtrapolateDisplay();
+            UpdateValues();
             SaveConfig();
         }
         if (LOWORD(wParam) == 1029) g_ratioPrecision = (std::max)(1, g_ratioPrecision - 1);
@@ -2046,6 +2783,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (LOWORD(wParam) == 1031) g_ratioPrecision = (std::min)(8, g_ratioPrecision + 1);
         if (LOWORD(wParam) >= 1029 && LOWORD(wParam) <= 1031) {
             UpdateRatioPrecisionDisplay();
+            SaveConfig();
+        }
+        if (LOWORD(wParam) == 1034) g_spinPercent = (std::max)(0, g_spinPercent - 10);
+        if (LOWORD(wParam) == 1035) g_spinPercent = (g_spinPercent == 0) ? 20 : 0;
+        if (LOWORD(wParam) == 1036) g_spinPercent = (std::min)(100, g_spinPercent + 10);
+        if (LOWORD(wParam) >= 1034 && LOWORD(wParam) <= 1036) {
+            UpdateSpinDisplay();
+            UpdateValues();
             SaveConfig();
         }
         if (LOWORD(wParam) == 1014) {
@@ -2267,9 +3012,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         BlitBackdrop(pDIS->hDC, pDIS->hwndItem, pDIS->rcItem.right, pDIS->rcItem.bottom);
 
-        // Tab switcher buttons
-        if (pDIS->CtlID == 1050 || pDIS->CtlID == 1051) {
-            bool isSelected = (pDIS->CtlID == 1050) ? (g_activeTab == 0) : (g_activeTab == 1);
+        // Main Tab switcher buttons (1050: Area, 1051: Settings, 1052: Misc)
+        if (pDIS->CtlID >= 1050 && pDIS->CtlID <= 1052) {
+            int tabIdx = pDIS->CtlID - 1050;
+            bool isSelected = (g_activeTab == tabIdx);
             COLORREF bgCol = isSelected ? (g_isLightTheme ? RGB(225, 225, 235) : RGB(36, 36, 44)) : (g_isLightTheme ? RGB(242, 242, 248) : RGB(26, 26, 32));
             COLORREF borderCol = isSelected ? g_colorAccent : g_theme.cardBorder;
             HBRUSH tabBg = CreateSolidBrush(bgCol);
@@ -2289,8 +3035,39 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             COLORREF tabTextCol = isSelected ? COLOR_TEXT : (g_isLightTheme ? RGB(70, 70, 85) : RGB(190, 190, 205));
             SetTextColor(pDIS->hDC, tabTextCol);
             SelectObject(pDIS->hDC, g_hFont);
-            const char* tabLabel = (pDIS->CtlID == 1050) ? "Area" : "Settings";
+            const char* tabLabel = (pDIS->CtlID == 1050) ? "Area" : ((pDIS->CtlID == 1051) ? "Settings" : "Misc");
             DrawTextA(pDIS->hDC, tabLabel, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(pDIS->hDC, ob);
+            SelectObject(pDIS->hDC, op);
+            DeleteGdiObjects(tabBg, tabPen);
+            return TRUE;
+        }
+
+        // Subtab switcher buttons (1046: Tune, 1047: Look, 1048: Theme)
+        if (pDIS->CtlID >= 1046 && pDIS->CtlID <= 1048) {
+            int subIdx = pDIS->CtlID - 1046;
+            bool isSelected = (static_cast<int>(g_settingsSubTab) == subIdx);
+            COLORREF bgCol = isSelected ? (g_isLightTheme ? RGB(225, 225, 235) : RGB(36, 36, 44)) : (g_isLightTheme ? RGB(242, 242, 248) : RGB(26, 26, 32));
+            COLORREF borderCol = isSelected ? g_colorAccent : g_theme.cardBorder;
+            HBRUSH tabBg = CreateSolidBrush(bgCol);
+            HPEN tabPen = CreatePen(PS_SOLID, 1, borderCol);
+            HGDIOBJ ob = SelectObject(pDIS->hDC, tabBg);
+            HGDIOBJ op = SelectObject(pDIS->hDC, tabPen);
+            RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 4, 4);
+            if (isSelected) {
+                HPEN accPen = CreatePen(PS_SOLID, 2, g_colorAccent);
+                HGDIOBJ oldAcc = SelectObject(pDIS->hDC, accPen);
+                MoveToEx(pDIS->hDC, pDIS->rcItem.left + 6, pDIS->rcItem.bottom - 2, NULL);
+                LineTo(pDIS->hDC, pDIS->rcItem.right - 6, pDIS->rcItem.bottom - 2);
+                SelectObject(pDIS->hDC, oldAcc);
+                DeleteObject(accPen);
+            }
+            SetBkMode(pDIS->hDC, TRANSPARENT);
+            COLORREF tabTextCol = isSelected ? COLOR_TEXT : (g_isLightTheme ? RGB(70, 70, 85) : RGB(190, 190, 205));
+            SetTextColor(pDIS->hDC, tabTextCol);
+            SelectObject(pDIS->hDC, g_hFontSmall ? g_hFontSmall : g_hFont);
+            const char* subLabel = (pDIS->CtlID == 1046) ? "Tune" : ((pDIS->CtlID == 1047) ? "Look" : "Theme");
+            DrawTextA(pDIS->hDC, subLabel, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(pDIS->hDC, ob);
             SelectObject(pDIS->hDC, op);
             DeleteGdiObjects(tabBg, tabPen);
@@ -2304,7 +3081,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             pDIS->CtlID == 1019 || pDIS->CtlID == 1020 || pDIS->CtlID == 1021 ||
             pDIS->CtlID == 1022 || pDIS->CtlID == 1023 || pDIS->CtlID == 1024 ||
             pDIS->CtlID == 1026 || pDIS->CtlID == 1027 || pDIS->CtlID == 1028 ||
-            pDIS->CtlID == 1029 || pDIS->CtlID == 1030 || pDIS->CtlID == 1031) {
+            pDIS->CtlID == 1029 || pDIS->CtlID == 1030 || pDIS->CtlID == 1031 ||
+            pDIS->CtlID == 1034 || pDIS->CtlID == 1035 || pDIS->CtlID == 1036 || pDIS->CtlID == 1043 || pDIS->CtlID == 1054 || pDIS->CtlID == 1055 || pDIS->CtlID == 1056 || pDIS->CtlID == 1069 || pDIS->CtlID == 1070 || pDIS->CtlID == 1071) {
 
             bool pressed = (pDIS->itemState & ODS_SELECTED);
             HBRUSH btnBrush = CreateSolidBrush(pressed ? g_colorAccentPressed : COLOR_EDIT_BG);
@@ -2330,8 +3108,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1014: label = "+ Image"; break;
                 case 1015: label = "X"; break;
                 case 1016: label = "Pick"; break;
-                case 1019: case 1022: case 1026: case 1029: label = "-"; break;
-                case 1021: case 1024: case 1028: case 1031: label = "+"; break;
+                case 1043: label = "Help"; break;
+                case 1019: case 1022: case 1026: case 1029: case 1034: case 1054: case 1069: label = "-"; break;
+                case 1021: case 1024: case 1028: case 1031: case 1036: case 1056: case 1071: label = "+"; break;
                 default: break;
             }
             DrawTextA(pDIS->hDC, label, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -2343,7 +3122,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         // Owner-drawn checkboxes
-        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033) {
+        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064) {
             bool isChecked = false;
             const char* label = "";
             switch (pDIS->CtlID) {
@@ -2352,10 +3131,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1005: isChecked = g_clipArea; label = "Clip Area"; break;
                 case 1006: isChecked = g_penClick.load(std::memory_order_relaxed); label = "Pen Click"; break;
                 case 1007: isChecked = g_debugMode; label = "Debug Mode"; break;
-                case 1009: isChecked = g_antialiasing; label = "Smooth AA"; break;
+                case 1009: isChecked = g_antialiasing; label = "Soft Edges"; break;
                 case 1025: isChecked = g_extrapolation; label = "Extrapolate"; break;
                 case 1032: isChecked = g_copyBgImage; label = "Copy to App"; break;
                 case 1033: isChecked = g_deleteOldBgImage; label = "Delete Old"; break;
+                case 1053: isChecked = g_uiOutline; label = "Outline Only"; break;
+                case 1057: isChecked = g_transformConfig.unlock_limits; label = "Unlock Limits"; break;
+                case 1058: isChecked = (g_uiOutlineOpacity != 0); label = "Outline Opacity"; break;
+                case 1064: isChecked = (g_uiAreaOpacity != 0); label = "Area Opacity"; break;
                 default: break;
             }
 
@@ -2474,9 +3257,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     if (msg == WM_POWERBROADCAST) {
-        if (wParam == PBT_APMRESUMEAUTOMATIC) {
-            LogMessage("WM_POWERBROADCAST: PBT_APMRESUMEAUTOMATIC - Forcing re-handshake");
-            g_rawReportsReceived.store(0, std::memory_order_relaxed);
+        if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+            LogMessage("WM_POWERBROADCAST: Resume detected - Forcing tablet re-handshake");
+            extern std::atomic<bool> g_removalPending;
+            g_removalPending.store(true, std::memory_order_release);
+            if (g_hDeviceChangeEvent) {
+                SetEvent(g_hDeviceChangeEvent);
+            }
         }
         return TRUE;
     }
@@ -2569,9 +3356,17 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
         LoadBackgroundImage(g_bgImagePath);
     }
 
+        // Main Tabs (Area, Settings, Misc)
     btnTabMain = CreateWindowA("BUTTON", "Area", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1050), NULL, NULL);
     btnTabSettings = CreateWindowA("BUTTON", "Settings", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1051), NULL, NULL);
+    btnTabMisc = CreateWindowA("BUTTON", "Misc", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1052), NULL, NULL);
 
+    // Settings SubTabs (Tune, Look, Theme)
+    btnSubTune = CreateWindowA("BUTTON", "Tune", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1046), NULL, NULL);
+    btnSubLook = CreateWindowA("BUTTON", "Look", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1047), NULL, NULL);
+    btnSubTheme = CreateWindowA("BUTTON", "Theme", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1048), NULL, NULL);
+
+    // Area tab controls
     lblMon = CreateWindowA("STATIC", "Display:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     hCboMon = CreateWindowA("COMBOBOX", "", WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     g_origCboProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(hCboMon, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc)));
@@ -2593,8 +3388,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
 
     if (g_target_monitor_idx >= 0 && g_target_monitor_idx < static_cast<int>(g_monitors.size())) {
         SendMessage(hCboMon, CB_SETCURSEL, g_target_monitor_idx, 0);
-    }
-    else {
+    } else {
         SendMessage(hCboMon, CB_SETCURSEL, g_monitors.size(), 0);
     }
 
@@ -2621,57 +3415,117 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     chkLockDrag = CreateWindowA("BUTTON", "Lock Area", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1004), NULL, NULL);
     chkClipArea = CreateWindowA("BUTTON", "Clip Area", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1005), NULL, NULL);
     chkPenClick = CreateWindowA("BUTTON", "Pen Click", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1006), NULL, NULL);
-    chkAntiAlias = CreateWindowA("BUTTON", "Smooth AA", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1009), NULL, NULL);
+    btnReset = CreateWindowA("BUTTON", "Full Area (Reset)", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1001), NULL, NULL);
 
-    chkDebugMode = CreateWindowA("BUTTON", "Debug Mode", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1007), NULL, NULL);
-    chkExtrapolate = CreateWindowA("BUTTON", "Extrapolate", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1025), NULL, NULL);
-    lblExtraTau = CreateWindowA("STATIC", "Tau:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    // Tune subtab controls
+    lblExtraLead = CreateWindowA("STATIC", "Extrapolate:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     btnExtraDec = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1026), NULL, NULL);
-    char extraBuf[32];
-    snprintf(extraBuf, sizeof(extraBuf), "%.1f ms", g_extrapolationTau);
-    btnExtraVal = CreateWindowA("BUTTON", extraBuf, WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1027), NULL, NULL);
+    btnExtraVal = CreateWindowA("BUTTON", "0.0 mm", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1027), NULL, NULL);
     btnExtraInc = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1028), NULL, NULL);
-    btnSetBg = CreateWindowA("BUTTON", "+ Image", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1014), NULL, NULL);
-    btnClearBg = CreateWindowA("BUTTON", "X", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1015), NULL, NULL);
-    chkCopyBgImage = CreateWindowA("BUTTON", "Copy to App", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1032), NULL, NULL);
-    chkDeleteOldBg = CreateWindowA("BUTTON", "Delete Old", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1033), NULL, NULL);
-    lblOpacity = CreateWindowA("STATIC", "Opacity:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
-    btnOpacityDec = CreateWindowA("BUTTON", "-", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1019), NULL, NULL);
-    char opBuf[16];
-    snprintf(opBuf, sizeof(opBuf), "%d%%", g_uiOpacity);
-    btnOpacityVal = CreateWindowA("BUTTON", opBuf, WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1020), NULL, NULL);
-    btnOpacityInc = CreateWindowA("BUTTON", "+", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1021), NULL, NULL);
 
-    lblBlur = CreateWindowA("STATIC", "Blur:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
-    btnBlurDec = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1022), NULL, NULL);
-    char blurBuf[16];
-    if (g_bgBlur <= 0) snprintf(blurBuf, sizeof(blurBuf), "Off");
-    else snprintf(blurBuf, sizeof(blurBuf), "%d px", g_bgBlur);
-    btnBlurVal = CreateWindowA("BUTTON", blurBuf, WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1023), NULL, NULL);
-    btnBlurInc = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1024), NULL, NULL);
+    lblAntiNoise = CreateWindowA("STATIC", "Anti-Noise:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    btnAntiNoiseVal = CreateWindowA("BUTTON", "0%", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1055), NULL, NULL);
 
-    lblPalette = CreateWindowA("STATIC", "Theme:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
-    hCboPalette = CreateWindowA("COMBOBOX", "", WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1013), NULL, NULL);
-    SetWindowLongPtrA(hCboPalette, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc));
-    btnPickPalette = CreateWindowA("BUTTON", "Pick", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1016), NULL, NULL);
-    btnSavePalette = CreateWindowA("BUTTON", "Save", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1017), NULL, NULL);
-    btnDelPalette = CreateWindowA("BUTTON", "Del", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1018), NULL, NULL);
+    lblMotionFilter = CreateWindowA("STATIC", "Motion Filter:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    btnMotionFilterVal = CreateWindowA("BUTTON", "0%", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1070), NULL, NULL);
+
+    lblSpin = CreateWindowA("STATIC", "Latency Spin:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    btnSpinDec = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1034), NULL, NULL);
+    btnSpinVal = CreateWindowA("BUTTON", "Off (Eco)", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1035), NULL, NULL);
+    btnSpinInc = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1036), NULL, NULL);
 
     lblRatioPrec = CreateWindowA("STATIC", "Ratio Decimals:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     btnRatioPrecDec = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1029), NULL, NULL);
-    char precBuf[16];
-    snprintf(precBuf, sizeof(precBuf), "%d digits", g_ratioPrecision);
-    btnRatioPrecVal = CreateWindowA("BUTTON", precBuf, WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1030), NULL, NULL);
+    btnRatioPrecVal = CreateWindowA("BUTTON", "2 digits", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1030), NULL, NULL);
     btnRatioPrecInc = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1031), NULL, NULL);
 
-    btnReset = CreateWindowA("BUTTON", "Full Area (Reset)", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1001), NULL, NULL);
+    // Look subtab controls
+    lblStyle = CreateWindowA("STATIC", "Style:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    hCboStyle = CreateWindowA("COMBOBOX", "", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1059), NULL, NULL);
+    SetWindowLongPtrA(hCboStyle, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc));
+    SendMessageA(hCboStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Normal"));
+    SendMessageA(hCboStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Acrylic"));
+    SendMessage(hCboStyle, CB_SETCURSEL, g_uiStyle, 0);
+
+    lblBlurType = CreateWindowA("STATIC", "Blur Type:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    hCboBlurType = CreateWindowA("COMBOBOX", "", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1060), NULL, NULL);
+    SetWindowLongPtrA(hCboBlurType, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc));
+    SendMessageA(hCboBlurType, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Gaussian"));
+    SendMessageA(hCboBlurType, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Acrylic"));
+    SendMessageA(hCboBlurType, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Mosaic"));
+    SendMessageA(hCboBlurType, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Radial"));
+    SendMessage(hCboBlurType, CB_SETCURSEL, g_bgBlurType, 0);
+
+    lblOpacity = CreateWindowA("STATIC", "Opacity:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    btnOpacityDec = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1019), NULL, NULL);
+    btnOpacityVal = CreateWindowA("BUTTON", "80%", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1020), NULL, NULL);
+    btnOpacityInc = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1021), NULL, NULL);
+
+    lblBlur = CreateWindowA("STATIC", "Blur:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    btnBlurDec = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1022), NULL, NULL);
+    btnBlurVal = CreateWindowA("BUTTON", "Off", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1023), NULL, NULL);
+    btnBlurInc = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1024), NULL, NULL);
+
+    chkAntiAlias = CreateWindowA("BUTTON", "Soft Edges", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1009), NULL, NULL);
+    btnAreaOpacity = CreateWindowA("BUTTON", "Area Opacity", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1064), NULL, NULL);
+    chkOutline = CreateWindowA("BUTTON", "Outline Only", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1053), NULL, NULL);
+    btnOutlineOpacity = CreateWindowA("BUTTON", "Outline Opacity", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1058), NULL, NULL);
+
+    btnSetBg = CreateWindowA("BUTTON", "+ Image", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1014), NULL, NULL);
+    btnClearBg = CreateWindowA("BUTTON", "X", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1015), NULL, NULL);
+    chkCopyBgImage = CreateWindowA("BUTTON", "Copy to App", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1032), NULL, NULL);
+    chkDeleteOldBg = CreateWindowA("BUTTON", "Delete Old", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1033), NULL, NULL);
+    chkDebugMode = CreateWindowA("BUTTON", "Debug Mode", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1007), NULL, NULL);
+
+    // Theme subtab controls
+    lblPalette = CreateWindowA("STATIC", "Theme:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    hCboPalette = CreateWindowA("COMBOBOX", "", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1013), NULL, NULL);
+    SetWindowLongPtrA(hCboPalette, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc));
+
+    lblBaseTheme = CreateWindowA("STATIC", "Base:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    hCboBaseTheme = CreateWindowA("COMBOBOX", "", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1044), NULL, NULL);
+    SetWindowLongPtrA(hCboBaseTheme, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc));
+    SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("System"));
+    SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Dark"));
+    SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Light"));
+    int themeBaseSel = (g_themeBase == "Light" ? 2 : (g_themeBase == "Dark" ? 1 : 0));
+    SendMessage(hCboBaseTheme, CB_SETCURSEL, themeBaseSel, 0);
+
+    btnPickPalette = CreateWindowA("BUTTON", "Pick", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1016), NULL, NULL);
+    btnSavePalette = CreateWindowA("BUTTON", "Save", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1017), NULL, NULL);
+    btnDelPalette = CreateWindowA("BUTTON", "Del", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1018), NULL, NULL);
+
+    // Misc tab controls
+    btnHelp = CreateWindowA("BUTTON", "Help", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1043), NULL, NULL);
+    chkUnlockLimits = CreateWindowA("BUTTON", "Unlock Limits", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1057), NULL, NULL);
+
+    // Subclass draggable buttons
+    HWND dragButtons[] = {
+        btnOpacityVal, btnBlurVal, btnExtraVal,
+        btnAntiNoiseVal, btnMotionFilterVal, btnRatioPrecVal, btnSpinVal
+    };
+    for (HWND btn : dragButtons) {
+        if (btn) {
+            if (!g_origDragValProc) {
+                g_origDragValProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(btn, GWLP_WNDPROC));
+            }
+            SetWindowLongPtrA(btn, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DragValSubclassProc));
+        }
+    }
+
+    if (g_uiStyle == UI_STYLE_ACRYLIC) {
+        SetAcrylicBlur(g_hwnd, true);
+    }
 
     RefreshPresetCombo();
     RefreshPaletteCombo();
     UpdateOpacityDisplay();
     UpdateBlurDisplay();
     UpdateExtrapolateDisplay();
+    UpdateAntiNoiseDisplay();
+    UpdateMotionFilterDisplay();
     UpdateRatioPrecisionDisplay();
+    UpdateSpinDisplay();
 
     HWND editBoxes[] = { hW, hH, hCX, hCY, hRot, hRatio };
     for (HWND ed : editBoxes) {

@@ -18,6 +18,10 @@
 #define NOMINMAX
 #endif
 
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
 #include <windows.h>
 #include <windowsx.h>
 #include <dbt.h>
@@ -29,6 +33,7 @@
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <immintrin.h>
+#include <intrin.h>
 
 #include <thread>
 #include <atomic>
@@ -63,6 +68,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "avrt.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "synchronization.lib")
 
 
 constexpr double PI = 3.14159265358979323846;
@@ -141,6 +147,33 @@ extern HBRUSH   g_hBrushText;
 extern HPEN     g_hPenAccentThin;
 extern HBRUSH   g_hBrushPreviewBezel;
 extern HBRUSH   g_hBrushPreviewActive;
+
+enum BlurType : int {
+    BLUR_GAUSSIAN = 0,
+    BLUR_ACRYLIC  = 1,
+    BLUR_MOSAIC   = 2,
+    BLUR_RADIAL   = 3
+};
+
+enum UiStyle : int {
+    UI_STYLE_NORMAL  = 0,
+    UI_STYLE_ACRYLIC = 1
+};
+
+enum SettingsSubTab : int {
+    SUBTAB_TUNE  = 0,
+    SUBTAB_LOOK  = 1,
+    SUBTAB_THEME = 2
+};
+
+extern bool g_uiOutline;
+extern int  g_uiOutlineOpacity;
+extern int  g_uiAreaOpacity;
+extern std::string g_themeBase;
+extern int  g_uiStyle;
+extern int  g_bgBlurType;
+extern bool g_unlockLimits;
+extern int  g_settingsSubTab;
 
 
 extern bool g_debugMode;

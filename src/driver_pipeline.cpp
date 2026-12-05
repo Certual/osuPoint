@@ -1,10 +1,13 @@
-#pragma code_seg(".text$hot")
 #include "driver_pipeline.h"
 #include "config_manager.h"
 #include "platform.h"
 #include "ui_view.h"
+#include <fstream>
+
+#pragma code_seg(".text$hot")
 
 TabletSpec g_spec;
+AtomicSpecStore g_specStore;
 AtomicConfigStore g_cfgStore;
 LatencyStats g_latencyStats;
 JitterStats g_jitterStats;
@@ -24,6 +27,7 @@ alignas(64) std::atomic<int>      g_numActiveEndpoints{ 0 };
 alignas(64) std::atomic<uint64_t> g_epCount[4]{ 0 };
 
 std::atomic<HANDLE> g_hDevice{ INVALID_HANDLE_VALUE };
+std::atomic<bool> g_sharedModeFallback{ false };
 HANDLE g_hDeviceChangeEvent = NULL;
 HDEVNOTIFY g_hDevNotify = NULL;
 
@@ -38,12 +42,18 @@ bool g_clipArea = false;
 bool g_debugMode = false;
 
 static SpscRing<RawPacket, 64> g_packetRing;
-static HANDLE g_hPacketReady = NULL;
-alignas(64) static std::atomic<bool> g_dispatcherWaiting{ false };
+alignas(64) static std::atomic<uint32_t> g_dispatcherWaitFlag{ 0 };
+
+static __forceinline void NotifyDispatcher() noexcept {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (g_dispatcherWaitFlag.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+        g_dispatcherWaitFlag.store(0, std::memory_order_release);
+        WakeByAddressSingle(&g_dispatcherWaitFlag);
+    }
+}
 
 std::atomic<bool> g_removalPending{false};
 char g_removedPath[260]{0};
-
 
 void SetTransform(double w, double h, double cx, double cy, double rot_deg, int monitor_idx) noexcept {
     TransformConfig cfg;
@@ -112,7 +122,104 @@ void SetTransform(double w, double h, double cx, double cy, double rot_deg, int 
     cfg.vshift[0] = shift_x + 0.5;
     cfg.vshift[1] = shift_y + 0.5;
 
+    cfg.mx[0] = cfg.knx[0] * cfg.vscale[0];
+    cfg.mx[1] = cfg.knx[1] * cfg.vscale[1];
+    cfg.my[0] = cfg.kny[0] * cfg.vscale[0];
+    cfg.my[1] = cfg.kny[1] * cfg.vscale[1];
+    cfg.mc[0] = cfg.knc[0] * cfg.vscale[0] + cfg.vshift[0];
+    cfg.mc[1] = cfg.knc[1] * cfg.vscale[1] + cfg.vshift[1];
+
+    cfg.extrapolation = (g_extrapolationMm > 0.0 || g_extrapolation);
+    cfg.extrapolation_tau = g_extrapolationTau;
+    cfg.extrapolation_mm = g_extrapolationMm;
+    cfg.filter_percent = g_filterPercent;
+    cfg.motion_filter_percent = g_motionFilterPercent;
+    cfg.spin_percent = g_spinPercent;
+    cfg.unlock_limits = g_unlockLimits;
+
     g_cfgStore.Store(cfg);
+}
+
+bool ProbeHardwareTabletCapabilities(HANDLE hDev, const HIDP_CAPS& caps, PHIDP_PREPARSED_DATA ppData, TabletSpec& inoutSpec) noexcept {
+    bool updated = false;
+
+    // Step A: Huion / Gaomon / XP-Pen / UC-Logic String Descriptor 200
+    if (hDev != INVALID_HANDLE_VALUE && (VendorID::IsHuionFamily(inoutSpec.vid) || VendorID::IsXPPenFamily(inoutSpec.vid))) {
+        wchar_t strDesc[256]{};
+        if (HidD_GetIndexedString(hDev, 200, strDesc, sizeof(strDesc))) {
+            const auto* b = reinterpret_cast<const uint8_t*>(strDesc);
+            const int32_t hwMaxX = static_cast<int32_t>(b[0] | (b[1] << 8) | (b[2] << 16));
+            const int32_t hwMaxY = static_cast<int32_t>(b[3] | (b[4] << 8) | (b[5] << 16));
+            const uint32_t hwLpi = static_cast<uint32_t>(b[8] | (b[9] << 8));
+            if (hwMaxX >= 2000 && hwMaxX <= 500000 && hwMaxY >= 2000 && hwMaxY <= 500000 &&
+                hwLpi >= 500 && hwLpi <= 50000) {
+                inoutSpec.max_x = hwMaxX;
+                inoutSpec.max_y = hwMaxY;
+                inoutSpec.phys_w = (static_cast<double>(hwMaxX) / static_cast<double>(hwLpi)) * 25.4;
+                inoutSpec.phys_h = (static_cast<double>(hwMaxY) / static_cast<double>(hwLpi)) * 25.4;
+                inoutSpec.coord_bits = (hwMaxX > 0x3FFFF || hwMaxY > 0x3FFFF) ? 24 :
+                                       ((hwMaxX > 0x1FFFF || hwMaxY > 0x1FFFF) ? 18 :
+                                       ((hwMaxX > 0xFFFF || hwMaxY > 0xFFFF) ? 17 : 16));
+                updated = true;
+            }
+        }
+    }
+
+    // Step B: Standard HID Report Descriptor ValueCaps Fallback
+    if (ppData != nullptr && caps.NumberInputValueCaps > 0) {
+        HIDP_VALUE_CAPS valCaps[128]{};
+        USHORT numCaps = (std::min)(caps.NumberInputValueCaps, static_cast<USHORT>(128));
+        if (HidP_GetValueCaps(HidP_Input, valCaps, &numCaps, ppData) == HIDP_STATUS_SUCCESS) {
+            for (USHORT i = 0; i < numCaps; ++i) {
+                const auto& vc = valCaps[i];
+                USHORT usage = vc.IsRange ? vc.Range.UsageMin : vc.NotRange.Usage;
+                if (vc.UsagePage == 0x01 && usage == 0x30) {
+                    if (vc.LogicalMax > 100 && (inoutSpec.max_x <= 0 || inoutSpec.max_x == 32767 || inoutSpec.max_x == 65535)) {
+                        inoutSpec.max_x = vc.LogicalMax;
+                        if (inoutSpec.report_id == 0) inoutSpec.report_id = static_cast<uint8_t>(vc.ReportID);
+                        if (vc.BitSize > 0) inoutSpec.coord_bits = vc.BitSize;
+                        if (vc.PhysicalMax > 0 && vc.Units != 0) {
+                            int expVal = static_cast<int>(vc.UnitsExp & 0x0F);
+                            if (expVal > 7) expVal -= 16;
+                            double exp = std::pow(10.0, static_cast<double>(expVal));
+                            double physVal = static_cast<double>(vc.PhysicalMax) * exp;
+                            if ((vc.Units & 0x0F) == 1) {
+                                inoutSpec.phys_w = physVal * 10.0;
+                            } else if ((vc.Units & 0x0F) == 2) {
+                                inoutSpec.phys_w = physVal * 25.4;
+                            } else {
+                                inoutSpec.phys_w = physVal * 10.0;
+                            }
+                        } else if (inoutSpec.phys_w <= 0.0) {
+                            inoutSpec.phys_w = static_cast<double>(inoutSpec.max_x) / 100.0;
+                        }
+                        updated = true;
+                    }
+                } else if (vc.UsagePage == 0x01 && usage == 0x31) {
+                    if (vc.LogicalMax > 100 && (inoutSpec.max_y <= 0 || inoutSpec.max_y == 32767 || inoutSpec.max_y == 65535)) {
+                        inoutSpec.max_y = vc.LogicalMax;
+                        if (vc.PhysicalMax > 0 && vc.Units != 0) {
+                            int expVal = static_cast<int>(vc.UnitsExp & 0x0F);
+                            if (expVal > 7) expVal -= 16;
+                            double exp = std::pow(10.0, static_cast<double>(expVal));
+                            double physVal = static_cast<double>(vc.PhysicalMax) * exp;
+                            if ((vc.Units & 0x0F) == 1) {
+                                inoutSpec.phys_h = physVal * 10.0;
+                            } else if ((vc.Units & 0x0F) == 2) {
+                                inoutSpec.phys_h = physVal * 25.4;
+                            } else {
+                                inoutSpec.phys_h = physVal * 10.0;
+                            }
+                        } else if (inoutSpec.phys_h <= 0.0) {
+                            inoutSpec.phys_h = static_cast<double>(inoutSpec.max_y) / 100.0;
+                        }
+                        updated = true;
+                    }
+                }
+            }
+        }
+    }
+    return updated;
 }
 
 std::vector<std::string> DetectAndInitTablet(bool list_devices) {
@@ -249,6 +356,10 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
                     totalScore += (std::max)(0, 200 - diff * 20);
                 }
 
+                if (c.caps.UsagePage >= 0xFF00 && c.caps.InputReportByteLength == spec.report_len) {
+                    totalScore += 300;
+                }
+
                 if (c.mi_index == 0) totalScore += 50;
                 else if (c.mi_index > 0) totalScore -= c.mi_index * 10;
 
@@ -258,6 +369,47 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
                     bestTotal = totalScore;
                     bestSpec = spec;
                     bestPath = c.path;
+                }
+            }
+        }
+    }
+
+    if (bestPath.empty()) {
+        for (const auto& c : candidates) {
+            if (c.caps.UsagePage == 0x000D && (c.caps.Usage == 0x0002 || c.caps.Usage == 0x0001) && c.can_open) {
+                HANDLE hProbe = CreateFileW(Utf8ToUtf16(c.path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (hProbe == INVALID_HANDLE_VALUE) {
+                    hProbe = CreateFileW(Utf8ToUtf16(c.path).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                }
+                if (hProbe != INVALID_HANDLE_VALUE) {
+                    PHIDP_PREPARSED_DATA ppData = nullptr;
+                    if (HidD_GetPreparsedData(hProbe, &ppData)) {
+                        TabletSpec genericSpec{};
+                        genericSpec.vid = c.vid;
+                        genericSpec.pid = c.pid;
+                        genericSpec.name = c.product.empty() ? "Generic HID Digitizer" : c.product;
+                        genericSpec.report_len = c.caps.InputReportByteLength;
+                        genericSpec.report_id = 0;
+                        genericSpec.x_offset = 2;
+                        genericSpec.y_offset = 4;
+                        genericSpec.coord_bits = 16;
+                        genericSpec.max_x = 0;
+                        genericSpec.max_y = 0;
+
+                        ProbeHardwareTabletCapabilities(hProbe, c.caps, ppData, genericSpec);
+                        if (genericSpec.max_x >= 1000 && genericSpec.max_y >= 1000) {
+                            if (genericSpec.phys_w <= 0.0) genericSpec.phys_w = static_cast<double>(genericSpec.max_x) / 100.0;
+                            if (genericSpec.phys_h <= 0.0) genericSpec.phys_h = static_cast<double>(genericSpec.max_y) / 100.0;
+                            bestSpec = genericSpec;
+                            bestPath = c.path;
+                            bestTotal = 100;
+                            HidD_FreePreparsedData(ppData);
+                            CloseHandle(hProbe);
+                            break;
+                        }
+                        HidD_FreePreparsedData(ppData);
+                    }
+                    CloseHandle(hProbe);
                 }
             }
         }
@@ -276,11 +428,38 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
     }
 
     if (!bestPath.empty()) {
+        HANDLE hProbe = CreateFileW(Utf8ToUtf16(bestPath).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hProbe == INVALID_HANDLE_VALUE) {
+            hProbe = CreateFileW(Utf8ToUtf16(bestPath).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        if (hProbe != INVALID_HANDLE_VALUE) {
+            PHIDP_PREPARSED_DATA ppData = nullptr;
+            if (HidD_GetPreparsedData(hProbe, &ppData)) {
+                HIDP_CAPS caps{};
+                if (HidP_GetCaps(ppData, &caps) == HIDP_STATUS_SUCCESS) {
+                    ProbeHardwareTabletCapabilities(hProbe, caps, ppData, bestSpec);
+                    for (const auto& spec : allSpecs) {
+                        if (spec.vid == bestSpec.vid && spec.pid == bestSpec.pid) {
+                            if (std::abs(spec.max_x - bestSpec.max_x) <= 50 &&
+                                std::abs(spec.max_y - bestSpec.max_y) <= 50 &&
+                                std::abs(spec.phys_w - bestSpec.phys_w) <= 2.5) {
+                                bestSpec.name = spec.name;
+                                break;
+                            }
+                        }
+                    }
+                }
+                HidD_FreePreparsedData(ppData);
+            }
+            CloseHandle(hProbe);
+        }
+
         uint16_t prevThreshold = g_spec.tip_pressure_threshold;
         g_spec = bestSpec;
         if (prevThreshold > 0 && g_spec.tip_pressure_threshold == 0) {
             g_spec.tip_pressure_threshold = prevThreshold;
         }
+        g_specStore.Store(g_spec.ToRuntimeSpec());
         if (g_debugMode) {
             InitPinnedConsoleHeader();
             ConsoleLock();
@@ -308,7 +487,7 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
     return resultPaths;
 }
 
-HANDLE OpenTabletHandle(const std::string& devPath) noexcept {
+HANDLE OpenTabletHandle(const std::string& devPath, bool isPrimary) noexcept {
     const std::wstring wDevPath = Utf8ToUtf16(devPath);
     constexpr struct { DWORD access; DWORD share; bool shared; } modes[] = {
         { GENERIC_READ | GENERIC_WRITE, 0, false },
@@ -324,16 +503,20 @@ HANDLE OpenTabletHandle(const std::string& devPath) noexcept {
         if (hDevice != INVALID_HANDLE_VALUE) {
             fellBack = m.shared;
             SetFileCompletionNotificationModes(hDevice, FILE_SKIP_SET_EVENT_ON_HANDLE);
+            HidD_SetNumInputBuffers(hDevice, 8);
             break;
         }
     }
+    if (isPrimary) {
+        g_sharedModeFallback.store(fellBack, std::memory_order_relaxed);
 
-    if (fellBack) {
-        LogMessage("WARNING: Opened tablet in Shared Mode! Native driver conflict detected.");
-        if (g_hwnd) {
-            PostMessageA(g_hwnd, WM_USER + 11, 0, 0);
-        } else {
-            g_needsConflictWarning.store(true, std::memory_order_relaxed);
+        if (fellBack) {
+            LogMessage("WARNING: Opened tablet in Shared Mode! Native driver conflict detected.");
+            if (g_hwnd) {
+                PostMessageA(g_hwnd, WM_USER + 11, 0, 0);
+            } else {
+                g_needsConflictWarning.store(true, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -361,11 +544,11 @@ void ReaderThread(std::stop_token stoken) {
     }
 
     constexpr int MAX_ENDPOINTS = 4;
-    constexpr int BUFFERS_PER_SLOT = 2;
+    constexpr int BUFFERS_PER_SLOT = 4;
 
     struct alignas(64) IoBuffer {
         OVERLAPPED ov{};
-        alignas(64) BYTE buf[256]{};
+        alignas(64) BYTE buf[512]{};
         bool isPending = false;
     };
 
@@ -383,6 +566,8 @@ void ReaderThread(std::stop_token stoken) {
     int numSlots = 0;
     int consecutiveErrors = 0;
     uint64_t rawReportsCount = 0;
+    uint32_t localReaderCfgSeq = 0xFFFFFFFF;
+    int cachedSpinPercent = 0;
 
     auto closeAllSlots = [&]() noexcept {
         for (int i = 0; i < numSlots; ++i) {
@@ -411,21 +596,39 @@ void ReaderThread(std::stop_token stoken) {
         resetPkt.len = 0;
         resetPkt.endpointIdx = static_cast<uint32_t>(-1);
         g_packetRing.TryPush(resetPkt);
-        if (g_hPacketReady) SetEvent(g_hPacketReady);
+        NotifyDispatcher();
     };
 
-    auto sendTabletWakeHandshake = [&](HANDLE hDev, int outLen, int featLen) noexcept {
-        (void)featLen;
+    auto sendTabletWakeHandshake = [&](HANDLE hDev, int outLen, int featLen, bool isPrimaryEp) noexcept {
         if (!hDev || hDev == INVALID_HANDLE_VALUE) return;
 
-        wchar_t strDesc[256];
+        wchar_t strDesc[256]{};
         HidD_GetIndexedString(hDev, 2, strDesc, sizeof(strDesc));
-        HidD_GetIndexedString(hDev, 100, strDesc, sizeof(strDesc));
-        HidD_GetIndexedString(hDev, 110, strDesc, sizeof(strDesc));
-        HidD_GetIndexedString(hDev, 200, strDesc, sizeof(strDesc));
-        HidD_GetIndexedString(hDev, 201, strDesc, sizeof(strDesc));
+        if (VendorID::IsHuionFamily(g_spec.vid) || VendorID::IsXPPenFamily(g_spec.vid)) {
+            HidD_GetIndexedString(hDev, 100, strDesc, sizeof(strDesc));
+            HidD_GetIndexedString(hDev, 110, strDesc, sizeof(strDesc));
+            std::memset(strDesc, 0, sizeof(strDesc));
+            if (isPrimaryEp && HidD_GetIndexedString(hDev, 200, strDesc, sizeof(strDesc))) {
+                const auto* b = reinterpret_cast<const uint8_t*>(strDesc);
+                const int32_t hwMaxX = static_cast<int32_t>(b[0] | (b[1] << 8) | (b[2] << 16));
+                const int32_t hwMaxY = static_cast<int32_t>(b[3] | (b[4] << 8) | (b[5] << 16));
+                const uint32_t hwLpi = static_cast<uint32_t>(b[8] | (b[9] << 8));
+                if (hwMaxX >= 2000 && hwMaxX <= 500000 && hwMaxY >= 2000 && hwMaxY <= 500000 &&
+                    hwLpi >= 500 && hwLpi <= 50000) {
+                    g_spec.max_x = hwMaxX;
+                    g_spec.max_y = hwMaxY;
+                    g_spec.phys_w = (static_cast<double>(hwMaxX) / static_cast<double>(hwLpi)) * 25.4;
+                    g_spec.phys_h = (static_cast<double>(hwMaxY) / static_cast<double>(hwLpi)) * 25.4;
+                    g_spec.coord_bits = (hwMaxX > 0x3FFFF || hwMaxY > 0x3FFFF) ? 24 :
+                                        ((hwMaxX > 0x1FFFF || hwMaxY > 0x1FFFF) ? 18 :
+                                        ((hwMaxX > 0xFFFF || hwMaxY > 0xFFFF) ? 17 : 16));
+                    g_specStore.Store(g_spec.ToRuntimeSpec());
+                }
+            }
+            HidD_GetIndexedString(hDev, 201, strDesc, sizeof(strDesc));
+        }
 
-        auto writeOverlapped = [&](const void* ptr, DWORD len) {
+        auto writeOverlapped = [&](const void* ptr, DWORD len) noexcept {
             OVERLAPPED ovW{};
             ovW.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
             if (ovW.hEvent) {
@@ -439,24 +642,35 @@ void ReaderThread(std::stop_token stoken) {
             }
         };
 
+        auto setFeatureSafe = [&](const uint8_t* src, size_t srcLen) noexcept {
+            if (srcLen == 0) return;
+            if (HidD_SetFeature(hDev, const_cast<uint8_t*>(src), static_cast<ULONG>(srcLen))) {
+                return;
+            }
+            if (featLen > static_cast<int>(srcLen) && featLen <= 512) {
+                uint8_t padBuf[512]{};
+                std::memcpy(padBuf, src, srcLen);
+                HidD_SetFeature(hDev, padBuf, static_cast<ULONG>(featLen));
+            }
+        };
+
         for (const auto& step : g_spec.init_steps) {
             if (step.type == InitStepType::SetFeature) {
-                HidD_SetFeature(hDev, (PVOID)step.data.data(), static_cast<ULONG>(step.data.size()));
+                setFeatureSafe(step.data.data(), step.data.size());
             } else if (step.type == InitStepType::SetOutputReport) {
                 ULONG len = static_cast<ULONG>(step.data.size());
+                uint8_t padBuf[512]{};
                 const void* ptr = step.data.data();
-                std::vector<uint8_t> padded;
-                if (outLen > 0 && static_cast<ULONG>(outLen) > len) {
-                    padded.assign(outLen, 0);
-                    std::memcpy(padded.data(), step.data.data(), len);
-                    ptr = padded.data();
+                if (outLen > 0 && static_cast<ULONG>(outLen) > len && outLen <= 512) {
+                    std::memcpy(padBuf, step.data.data(), len);
+                    ptr = padBuf;
                     len = static_cast<ULONG>(outLen);
                 }
-                if (!HidD_SetOutputReport(hDev, (PVOID)ptr, len)) {
+                if (!HidD_SetOutputReport(hDev, const_cast<void*>(ptr), len)) {
                     writeOverlapped(ptr, len);
                 }
                 if (VendorID::IsXPPenFamily(g_spec.vid) && featLen > 0) {
-                    HidD_SetFeature(hDev, (PVOID)step.data.data(), static_cast<ULONG>(step.data.size()));
+                    setFeatureSafe(step.data.data(), step.data.size());
                 }
             } else if (step.type == InitStepType::WriteFile) {
                 writeOverlapped(step.data.data(), static_cast<DWORD>(step.data.size()));
@@ -486,7 +700,7 @@ void ReaderThread(std::stop_token stoken) {
 
             int opened = 0;
             for (size_t i = 0; i < devPaths.size() && opened < MAX_ENDPOINTS; ++i) {
-                HANDLE hDev = OpenTabletHandle(devPaths[i]);
+                HANDLE hDev = OpenTabletHandle(devPaths[i], i == 0);
                 if (hDev == INVALID_HANDLE_VALUE) {
                     if (g_debugMode) {
                         DWORD err = GetLastError();
@@ -497,6 +711,7 @@ void ReaderThread(std::stop_token stoken) {
                 }
 
                 slots[opened].hDevice = hDev;
+                HidD_SetNumInputBuffers(hDev, 8);
                 slots[opened].path = devPaths[i];
                 slots[opened].inputReportLen = g_spec.report_len;
                 slots[opened].outputReportLen = 0;
@@ -515,18 +730,24 @@ void ReaderThread(std::stop_token stoken) {
 
                 bool eventsOk = true;
                 for (int b = 0; b < BUFFERS_PER_SLOT; ++b) {
-                    slots[opened].io[b].ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+                    slots[opened].io[b].ov.hEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
                     slots[opened].io[b].isPending = false;
                     if (!slots[opened].io[b].ov.hEvent) eventsOk = false;
                 }
 
                 if (!eventsOk) {
+                    for (int b = 0; b < BUFFERS_PER_SLOT; ++b) {
+                        if (slots[opened].io[b].ov.hEvent) {
+                            CloseHandle(slots[opened].io[b].ov.hEvent);
+                            slots[opened].io[b].ov.hEvent = nullptr;
+                        }
+                    }
                     CloseHandle(hDev);
                     continue;
                 }
 
                 slots[opened].nextToRead = 0;
-                sendTabletWakeHandshake(hDev, slots[opened].outputReportLen, slots[opened].featureReportLen);
+                sendTabletWakeHandshake(hDev, slots[opened].outputReportLen, slots[opened].featureReportLen, opened == 0);
                 HidD_FlushQueue(hDev);
 
                 if (g_debugMode) {
@@ -549,53 +770,59 @@ void ReaderThread(std::stop_token stoken) {
             g_rawReportsReceived.store(0, std::memory_order_relaxed);
             consecutiveErrors = 0;
 
+            TransformConfig curCfg = g_cfgStore.Load();
+            if (curCfg.width_mm > 0.0 && curCfg.height_mm > 0.0) {
+                SetTransform(curCfg.width_mm, curCfg.height_mm, curCfg.cx, curCfg.cy, curCfg.rotation_deg, curCfg.monitor_idx);
+            } else {
+                SetDefaults();
+            }
             if (g_hwnd) {
-                DEV_BROADCAST_HANDLE dbh = { 0 };
-                dbh.dbch_size = sizeof(dbh);
-                dbh.dbch_devicetype = DBT_DEVTYP_HANDLE;
-                dbh.dbch_handle = slots[0].hDevice;
-                if (g_hDevNotify) UnregisterDeviceNotification(g_hDevNotify);
-                g_hDevNotify = RegisterDeviceNotificationA(g_hwnd, &dbh, DEVICE_NOTIFY_WINDOW_HANDLE);
+                PostMessageA(g_hwnd, WM_USER + 10, 0, 0);
             }
         }
 
+        auto armIoBuffer = [&](int slotIdx, int bufIdx) noexcept -> bool {
+            auto& io = slots[slotIdx].io[bufIdx];
+            int bytesToRead = (std::min)(slots[slotIdx].inputReportLen, static_cast<int>(sizeof(io.buf)));
+            if (io.ov.hEvent) {
+                ResetEvent(io.ov.hEvent);
+            }
+            io.ov.Internal = 0x00000103L;
+            io.ov.InternalHigh = 0;
+            io.ov.Offset = 0;
+            io.ov.OffsetHigh = 0;
+
+            BOOL readOk = ReadFile(slots[slotIdx].hDevice, io.buf, bytesToRead, nullptr, &io.ov);
+            if (readOk) {
+                io.ov.Internal = 0;
+                io.ov.InternalHigh = static_cast<ULONG_PTR>(bytesToRead);
+                io.isPending = true;
+                SetEvent(io.ov.hEvent);
+                return true;
+            } else {
+                DWORD err = GetLastError();
+                if (err == ERROR_IO_PENDING) {
+                    io.isPending = true;
+                    return true;
+                } else if (err == ERROR_DEVICE_NOT_CONNECTED || err == ERROR_GEN_FAILURE) {
+                    return false;
+                } else {
+                    g_lastReadError.store(err, std::memory_order_relaxed);
+                    io.isPending = false;
+                    return true;
+                }
+            }
+        };
+
         for (int i = 0; i < numSlots; ++i) {
             if (slots[i].inputReportLen <= 0) continue;
-            int bytesToRead = (std::min)(slots[i].inputReportLen, static_cast<int>(sizeof(slots[i].io[0].buf)));
-
             for (int b = 0; b < BUFFERS_PER_SLOT; ++b) {
-                if (slots[i].io[b].isPending) continue;
-
-                slots[i].io[b].ov.Internal = 0;
-                slots[i].io[b].ov.InternalHigh = 0;
-                slots[i].io[b].ov.Offset = 0;
-                slots[i].io[b].ov.OffsetHigh = 0;
-
-                BOOL readOk = ReadFile(slots[i].hDevice, slots[i].io[b].buf, bytesToRead, nullptr, &slots[i].io[b].ov);
-                if (readOk) {
-                    slots[i].io[b].isPending = true;
-                } else {
-                    DWORD err = GetLastError();
-                    if (err == ERROR_IO_PENDING) {
-                        slots[i].io[b].isPending = true;
-                    } else if (err == ERROR_DEVICE_NOT_CONNECTED || err == ERROR_GEN_FAILURE) {
+                if (!slots[i].io[b].isPending) {
+                    if (!armIoBuffer(i, b)) {
                         closeAllSlots();
                         g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
                         WaitForSingleObject(g_hDeviceChangeEvent, 1000);
                         break;
-                    } else {
-                        g_lastReadError.store(err, std::memory_order_relaxed);
-                        slots[i].io[b].isPending = false;
-                        if (b == 0) {
-                            if (++consecutiveErrors >= 3) {
-                                closeAllSlots();
-                                g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
-                                consecutiveErrors = 0;
-                                WaitForSingleObject(g_hDeviceChangeEvent, 1000);
-                                break;
-                            }
-                            Sleep(2);
-                        }
                     }
                 }
             }
@@ -604,135 +831,120 @@ void ReaderThread(std::stop_token stoken) {
 
         if (numSlots == 0) continue;
 
-        int readySlot = -1;
-        int readyBuf = -1;
+        bool pushedAny = false;
+        while (!stoken.stop_requested()) {
+            bool anyCompletedThisPass = false;
+            for (int i = 0; i < numSlots; ++i) {
+                int b = slots[i].nextToRead;
+                if (slots[i].io[b].isPending && HasOverlappedIoCompleted(&slots[i].io[b].ov)) {
+                    DWORD transferred = 0;
+                    if (slots[i].io[b].ov.Internal == 0 && slots[i].io[b].ov.InternalHigh > 0) {
+                        transferred = static_cast<DWORD>(slots[i].io[b].ov.InternalHigh);
+                    } else {
+                        if (!GetOverlappedResult(slots[i].hDevice, &slots[i].io[b].ov, &transferred, FALSE)) {
+                            DWORD err = GetLastError();
+                            if (err != ERROR_IO_INCOMPLETE) {
+                                g_lastReadError.store(err, std::memory_order_relaxed);
+                                if (++consecutiveErrors >= 3) {
+                                    closeAllSlots();
+                                    g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
+                                    consecutiveErrors = 0;
+                                    WaitForSingleObject(g_hDeviceChangeEvent, 1000);
+                                    break;
+                                } else {
+                                    slots[i].io[b].isPending = false;
+                                    if (!armIoBuffer(i, b)) {
+                                        closeAllSlots();
+                                        g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
+                                        break;
+                                    }
+                                    slots[i].nextToRead = (b + 1) % BUFFERS_PER_SLOT;
+                                    anyCompletedThisPass = true;
+                                    continue;
+                                }
+                            }
+                            continue;
+                        }
+                    }
 
-        for (int i = 0; i < numSlots; ++i) {
-            int exp = slots[i].nextToRead;
-            if (slots[i].io[exp].isPending) {
-                if (HasOverlappedIoCompleted(&slots[i].io[exp].ov)) {
-                    readySlot = i;
-                    readyBuf = exp;
-                    break;
+                    LARGE_INTEGER qpc;
+                    QueryPerformanceCounter(&qpc);
+
+                    if (transferred > 0) {
+                        uint32_t reportBytes = (std::min)(transferred, static_cast<DWORD>(48));
+                        g_packetRing.TryPush(slots[i].io[b].buf, reportBytes, static_cast<uint32_t>(i), static_cast<uint64_t>(qpc.QuadPart));
+                        if (!pushedAny) {
+                            pushedAny = true;
+                            NotifyDispatcher();
+                        }
+                        rawReportsCount++;
+                        g_rawReportsReceived.store(rawReportsCount, std::memory_order_relaxed);
+                        if (g_debugMode && i >= 0 && i < 4) {
+                            g_epCount[i].fetch_add(1, std::memory_order_relaxed);
+                            if (reportBytes >= 4) {
+                                uint32_t b4 = 0;
+                                std::memcpy(&b4, slots[i].io[b].buf, sizeof(b4));
+                                g_lastReportBytes.store(b4, std::memory_order_relaxed);
+                            }
+                        }
+                    }
+
+                    if (!armIoBuffer(i, b)) {
+                        closeAllSlots();
+                        g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
+                        WaitForSingleObject(g_hDeviceChangeEvent, 1000);
+                        break;
+                    }
+                    slots[i].nextToRead = (b + 1) % BUFFERS_PER_SLOT;
+                    consecutiveErrors = 0;
+                    anyCompletedThisPass = true;
                 }
             }
-            int other = 1 - exp;
-            if (slots[i].io[other].isPending) {
-                if (HasOverlappedIoCompleted(&slots[i].io[other].ov)) {
-                    readySlot = i;
-                    readyBuf = other;
-                    break;
+            if (numSlots == 0) break;
+            if (!anyCompletedThisPass) break;
+        }
+
+        if (pushedAny) {
+            NotifyDispatcher();
+        } else if (numSlots > 0 && rawReportsCount > 0 && !stoken.stop_requested()) {
+            const uint32_t curCfgSeq = g_cfgStore.GetSequence();
+            if (curCfgSeq != localReaderCfgSeq) [[unlikely]] {
+                TransformConfig curCfg = g_cfgStore.Load(&localReaderCfgSeq);
+                cachedSpinPercent = curCfg.spin_percent;
+            }
+            if (cachedSpinPercent > 0) {
+                for (int pauseIter = 0; pauseIter < 64 && !stoken.stop_requested(); ++pauseIter) {
+                    _mm_pause();
+                    bool anyReady = false;
+                    for (int i = 0; i < numSlots; ++i) {
+                        int b = slots[i].nextToRead;
+                        if (slots[i].io[b].isPending && HasOverlappedIoCompleted(&slots[i].io[b].ov)) {
+                            anyReady = true;
+                            break;
+                        }
+                    }
+                    if (anyReady) break;
                 }
             }
         }
 
-        if (readySlot == -1) {
-            HANDLE waitHandles[MAX_ENDPOINTS + 1];
-            int waitMap[MAX_ENDPOINTS];
+        if (numSlots > 0 && !pushedAny && !stoken.stop_requested()) {
+            HANDLE waitHandles[MAX_ENDPOINTS * BUFFERS_PER_SLOT + 1];
             int waitCount = 0;
-
             for (int i = 0; i < numSlots; ++i) {
-                int exp = slots[i].nextToRead;
-                if (slots[i].io[exp].isPending) {
-                    waitMap[waitCount] = i;
-                    waitHandles[waitCount++] = slots[i].io[exp].ov.hEvent;
+                for (int b = 0; b < BUFFERS_PER_SLOT; ++b) {
+                    if (slots[i].io[b].isPending && slots[i].io[b].ov.hEvent) {
+                        waitHandles[waitCount++] = slots[i].io[b].ov.hEvent;
+                    }
                 }
             }
             waitHandles[waitCount] = g_hDeviceChangeEvent;
 
             if (waitCount > 0) {
                 DWORD waitRes = WaitForMultipleObjects(waitCount + 1, waitHandles, FALSE, 200);
-                if (waitRes >= WAIT_OBJECT_0 && waitRes < (WAIT_OBJECT_0 + waitCount)) {
-                    int idx = waitRes - WAIT_OBJECT_0;
-                    readySlot = waitMap[idx];
-                    readyBuf = slots[readySlot].nextToRead;
-                } else if (waitRes == (WAIT_OBJECT_0 + waitCount)) {
+                if (waitRes == (WAIT_OBJECT_0 + waitCount)) {
                     closeAllSlots();
                     continue;
-                }
-            }
-        }
-
-        if (readySlot == -1 || stoken.stop_requested()) {
-            continue;
-        }
-
-        int slotIdx = readySlot;
-        int bufIdx = readyBuf;
-        DWORD transferred = 0;
-
-        if (slots[slotIdx].io[bufIdx].ov.Internal == 0 && slots[slotIdx].io[bufIdx].ov.InternalHigh > 0) {
-            transferred = static_cast<DWORD>(slots[slotIdx].io[bufIdx].ov.InternalHigh);
-        } else {
-            if (!GetOverlappedResult(slots[slotIdx].hDevice, &slots[slotIdx].io[bufIdx].ov, &transferred, FALSE)) {
-                DWORD err = GetLastError();
-                if (err != ERROR_IO_INCOMPLETE) {
-                    g_lastReadError.store(err, std::memory_order_relaxed);
-                    if (++consecutiveErrors >= 3) {
-                        closeAllSlots();
-                        g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
-                        consecutiveErrors = 0;
-                        WaitForSingleObject(g_hDeviceChangeEvent, 1000);
-                    } else {
-                        slots[slotIdx].io[bufIdx].isPending = false;
-                    }
-                }
-                continue;
-            }
-        }
-
-        LARGE_INTEGER qpc;
-        QueryPerformanceCounter(&qpc);
-
-        alignas(64) BYTE packetCopy[256];
-        uint32_t reportBytes = 0;
-        bool hasPacket = false;
-        if (transferred > 0) {
-            reportBytes = (std::min)(transferred, static_cast<DWORD>(sizeof(packetCopy)));
-            std::memcpy(packetCopy, slots[slotIdx].io[bufIdx].buf, reportBytes);
-            hasPacket = true;
-        }
-
-        // Pipelined rearm of ReadFile before performing heavy operations:
-        // Rearm the USB transfer immediately so the hardware host controller and Windows kernel
-        // begin fetching the next packet in parallel while user-mode performs ring enqueuing,
-        // event signaling (SetEvent syscall), atomics, and diagnostic logging.
-        int bytesToRead = (std::min)(slots[slotIdx].inputReportLen, static_cast<int>(sizeof(slots[slotIdx].io[bufIdx].buf)));
-        slots[slotIdx].io[bufIdx].ov.Internal = 0;
-        slots[slotIdx].io[bufIdx].ov.InternalHigh = 0;
-        slots[slotIdx].io[bufIdx].ov.Offset = 0;
-        slots[slotIdx].io[bufIdx].ov.OffsetHigh = 0;
-
-        BOOL rearmOk = ReadFile(slots[slotIdx].hDevice, slots[slotIdx].io[bufIdx].buf, bytesToRead, nullptr, &slots[slotIdx].io[bufIdx].ov);
-        if (rearmOk || GetLastError() == ERROR_IO_PENDING) {
-            slots[slotIdx].io[bufIdx].isPending = true;
-        } else {
-            DWORD err = GetLastError();
-            if (err == ERROR_DEVICE_NOT_CONNECTED || err == ERROR_GEN_FAILURE) {
-                closeAllSlots();
-                g_reconnectCount.fetch_add(1, std::memory_order_relaxed);
-                continue;
-            } else {
-                g_lastReadError.store(err, std::memory_order_relaxed);
-                slots[slotIdx].io[bufIdx].isPending = false;
-            }
-        }
-
-        slots[slotIdx].nextToRead = 1 - bufIdx;
-        consecutiveErrors = 0;
-
-        if (hasPacket) {
-            g_packetRing.TryPush(packetCopy, reportBytes, static_cast<uint32_t>(slotIdx), static_cast<uint64_t>(qpc.QuadPart));
-            if (g_hPacketReady) SetEvent(g_hPacketReady);
-
-            rawReportsCount++;
-            g_rawReportsReceived.store(rawReportsCount, std::memory_order_relaxed);
-            if (g_debugMode && slotIdx >= 0 && slotIdx < 4) {
-                g_epCount[slotIdx].fetch_add(1, std::memory_order_relaxed);
-                if (reportBytes >= 4) {
-                    uint32_t b4 = 0;
-                    std::memcpy(&b4, packetCopy, sizeof(b4));
-                    g_lastReportBytes.store(b4, std::memory_order_relaxed);
                 }
             }
         }
@@ -759,7 +971,7 @@ void InputDispatchThread(std::stop_token stoken) {
     HANDLE hMmcss = nullptr;
     if (GetPriorityClass(GetCurrentProcess()) != REALTIME_PRIORITY_CLASS) {
         DWORD taskIndex = 0;
-        hMmcss = AvSetMmThreadCharacteristicsA("Games", &taskIndex);
+        hMmcss = AvSetMmThreadCharacteristicsA("Pro Audio", &taskIndex);
         if (hMmcss) {
             AvSetMmThreadPriority(hMmcss, AVRT_PRIORITY_CRITICAL);
         }
@@ -773,8 +985,10 @@ void InputDispatchThread(std::stop_token stoken) {
     int inProximityFrames = 0;
     uint32_t localSeq = 0xFFFFFFFF;
     TransformConfig localCfg{};
+    RuntimeTabletSpec localSpec = g_specStore.Load();
+    uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
-    KinematicExtrapolator extrapolator;
+    AdaptiveFilterPipeline extrapolator;
 
     uint64_t localLastReportQpc = 0;
     uint64_t localMeasuredIntervalQpc = 0;
@@ -798,6 +1012,8 @@ void InputDispatchThread(std::stop_token stoken) {
     int rangeCounter = 0;
     bool activeTip = false;
     uint64_t lastInRangeQpc = 0;
+    int activeEndpointIdx = -1;
+    uint64_t activeEndpointQpc = 0;
 
     FILE* dumpReportsFp = nullptr;
     if (!g_dumpReportsFile.empty()) {
@@ -834,7 +1050,16 @@ void InputDispatchThread(std::stop_token stoken) {
         lastRawX = -1;
         lastRawY = -1;
         localLastReportQpc = 0;
+        localMeasuredIntervalQpc = 0;
+        activeEndpointIdx = -1;
+        activeEndpointQpc = 0;
         extrapolator.Reset();
+        if (g_debugMode) [[unlikely]] {
+            g_livePen.current.in_range = 0;
+            g_livePen.current.pressure = 0;
+            g_livePen.current.tip = 0;
+            g_livePen.current.barrel = 0;
+        }
     };
 
     auto checkWatchdog = [&](uint64_t nowQpc) noexcept {
@@ -862,15 +1087,46 @@ void InputDispatchThread(std::stop_token stoken) {
     };
 
     while (!stoken.stop_requested()) {
+        const uint32_t curSpecSeq = g_specStore.GetSequence();
+        if (curSpecSeq != localSpecSeq) [[unlikely]] {
+            localSpec = g_specStore.Load(&localSpecSeq);
+        }
+
         RawPacket* pPkt = g_packetRing.Peek();
 
         if (!pPkt) {
             if (localLastReportQpc > 0) {
-                constexpr int MAX_SPIN = 2048;
-                for (int spin = 0; spin < MAX_SPIN && !stoken.stop_requested(); ++spin) {
-                    _mm_pause();
-                    pPkt = g_packetRing.Peek();
-                    if (pPkt) break;
+                const int spinPct = localCfg.spin_percent;
+                if (spinPct <= 0) {
+                    for (uint32_t spin = 0; spin < 64u && !stoken.stop_requested(); ++spin) {
+                        _mm_pause();
+                        pPkt = g_packetRing.Peek();
+                        if (pPkt) break;
+                    }
+                } else if (g_qpcToUs > 0.0) {
+                    const uint64_t baseIntvUs = (localMeasuredIntervalQpc > 0)
+                        ? std::clamp(static_cast<uint64_t>(localMeasuredIntervalQpc * g_qpcToUs), 500ULL, 8500ULL)
+                        : 4000ULL;
+                    const uint64_t spinWindowUs = ((baseIntvUs + 400ULL) * static_cast<uint64_t>(spinPct)) / 100ULL;
+
+                    LARGE_INTEGER qSpinStart;
+                    QueryPerformanceCounter(&qSpinStart);
+                    const uint64_t spinStartQpc = static_cast<uint64_t>(qSpinStart.QuadPart);
+                    for (uint32_t spin = 0; !stoken.stop_requested(); ++spin) {
+                        _mm_pause();
+                        _mm_pause();
+                        _mm_pause();
+                        _mm_pause();
+                        pPkt = g_packetRing.Peek();
+                        if (pPkt) break;
+                        if ((spin & 31u) == 31u) {
+                            LARGE_INTEGER qCur;
+                            QueryPerformanceCounter(&qCur);
+                            if (static_cast<uint64_t>((qCur.QuadPart - spinStartQpc) * g_qpcToUs) >= spinWindowUs) {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -878,14 +1134,15 @@ void InputDispatchThread(std::stop_token stoken) {
                 LARGE_INTEGER qNow;
                 QueryPerformanceCounter(&qNow);
                 checkWatchdog(static_cast<uint64_t>(qNow.QuadPart));
-                g_dispatcherWaiting.store(true, std::memory_order_seq_cst);
+                uint32_t waitVal = 1;
+                g_dispatcherWaitFlag.store(1, std::memory_order_seq_cst);
                 pPkt = g_packetRing.Peek();
                 if (pPkt) {
-                    g_dispatcherWaiting.store(false, std::memory_order_relaxed);
+                    g_dispatcherWaitFlag.store(0, std::memory_order_relaxed);
                 } else {
                     DWORD waitTimeout = (localLastReportQpc > 0) ? 5 : 500;
-                    WaitForSingleObject(g_hPacketReady, waitTimeout);
-                    g_dispatcherWaiting.store(false, std::memory_order_relaxed);
+                    WaitOnAddress(&g_dispatcherWaitFlag, &waitVal, sizeof(waitVal), waitTimeout);
+                    g_dispatcherWaitFlag.store(0, std::memory_order_relaxed);
                     pPkt = g_packetRing.Peek();
                 }
             }
@@ -906,8 +1163,15 @@ void InputDispatchThread(std::stop_token stoken) {
         int endpointIdx = static_cast<int>(pPkt->endpointIdx);
         uint64_t curNowQpc = pPkt->qpc;
 
+        if (activeEndpointIdx != -1 && endpointIdx != activeEndpointIdx) {
+            if ((curNowQpc - activeEndpointQpc) < static_cast<uint64_t>(g_qpcFreq.QuadPart / 10)) {
+                g_packetRing.Pop();
+                continue;
+            }
+        }
+
         PenSample out_sample{};
-        DecodeReason reason = DecodeSample(data, len, g_spec, out_sample);
+        DecodeReason reason = DecodeSample(data, len, localSpec, out_sample);
 
         if (dumpReportsFp) {
             fwrite(data, 1, len, dumpReportsFp);
@@ -935,6 +1199,7 @@ void InputDispatchThread(std::stop_token stoken) {
 
         if (reason == DecodeReason::ZeroFrame) {
             extrapolator.Reset();
+            localLastReportQpc = 0;
             if (activeTip || lastPressed || lastRightPressed) {
                 out_sample.flags = 0;
                 out_sample.raw_x = prevPacket.x;
@@ -952,6 +1217,7 @@ void InputDispatchThread(std::stop_token stoken) {
             lastInRangeQpc = curNowQpc;
         } else if (reason == DecodeReason::LiftSignature) {
             extrapolator.Reset();
+            localLastReportQpc = 0;
             if (activeTip || lastPressed || lastRightPressed) {
                 out_sample.flags = 0;
                 out_sample.raw_x = prevPacket.x;
@@ -968,6 +1234,7 @@ void InputDispatchThread(std::stop_token stoken) {
         }
 
         if (reason != DecodeReason::Ok) {
+            checkWatchdog(curNowQpc);
             if (g_debugMode && endpointIdx == 0) [[unlikely]] {
                 if (reason != DecodeReason::LiftSignature && reason != DecodeReason::ZeroFrame) {
                     g_wacomStats.rejected.fetch_add(1, std::memory_order_relaxed);
@@ -976,15 +1243,31 @@ void InputDispatchThread(std::stop_token stoken) {
             continue;
         }
 
+        activeEndpointIdx = endpointIdx;
+        activeEndpointQpc = curNowQpc;
+        const uint32_t prevSeq = localSeq;
+        const uint32_t curSeq = g_cfgStore.GetSequence();
+        if (curSeq != localSeq) [[unlikely]] {
+            localCfg = g_cfgStore.Load(&localSeq);
+            vmx = _mm_load_pd(localCfg.mx);
+            vmy = _mm_load_pd(localCfg.my);
+            vmc = _mm_load_pd(localCfg.mc);
+            vknx = _mm_load_pd(localCfg.knx);
+            vkny = _mm_load_pd(localCfg.kny);
+            vknc = _mm_load_pd(localCfg.knc);
+            vvscale = _mm_load_pd(localCfg.vscale);
+            vvshift = _mm_load_pd(localCfg.vshift);
+        }
+
         int32_t rx = out_sample.raw_x, ry = out_sample.raw_y;
         bool pressed = (out_sample.flags & 1) != 0;
         activeTip = pressed;
 
-        if (g_spec.max_x > 0 && g_spec.max_y > 0 && prevPacket.qpc > 0) {
+        if (localSpec.max_x > 0 && localSpec.max_y > 0 && prevPacket.qpc > 0) {
             if (g_debugMode) [[unlikely]] {
                 if ((curNowQpc - prevPacket.qpc) * 1000 / g_qpcFreq.QuadPart < 20) {
-                    double dx = (double)(rx - prevPacket.x) / g_spec.max_x;
-                    double dy = (double)(ry - prevPacket.y) / g_spec.max_y;
+                    double dx = (double)(rx - prevPacket.x) / localSpec.max_x;
+                    double dy = (double)(ry - prevPacket.y) / localSpec.max_y;
                     if (dx*dx + dy*dy > 0.0625) {
                         g_wacomStats.glitches.fetch_add(1, std::memory_order_relaxed);
                     }
@@ -998,16 +1281,16 @@ void InputDispatchThread(std::stop_token stoken) {
 
         if (localLastReportQpc > 0 && curNowQpc > localLastReportQpc) {
             uint64_t intv = curNowQpc - localLastReportQpc;
-            if (intv >= (static_cast<uint64_t>(g_qpcFreq.QuadPart) / 2000) &&
-                intv < static_cast<uint64_t>(g_qpcFreq.QuadPart / 10)) {
+            if (intv >= (static_cast<uint64_t>(g_qpcFreq.QuadPart) / 5000) &&
+                intv <= (static_cast<uint64_t>(g_qpcFreq.QuadPart) / 50)) {
                 if (localMeasuredIntervalQpc == 0) {
                     localMeasuredIntervalQpc = intv;
                 } else {
                     localMeasuredIntervalQpc = (localMeasuredIntervalQpc * 7 + intv) / 8;
                 }
-                if (g_qpcToUs > 0.0) {
+                if (g_debugMode && g_qpcToUs > 0.0) [[unlikely]] {
                     uint64_t intvUs = static_cast<uint64_t>(intv * g_qpcToUs);
-                    if (intvUs >= 200 && intvUs <= 50000) {
+                    if (intvUs >= 200 && intvUs <= 20000) {
                         g_jitterStats.RecordInterval(intvUs);
                     }
                 }
@@ -1030,24 +1313,21 @@ void InputDispatchThread(std::stop_token stoken) {
         const bool barrelClick = g_barrelClick.load(std::memory_order_relaxed);
 
         const bool rawTip = ((out_sample.flags & 1) != 0);
+        const bool rawHwTip = ((out_sample.flags & 0x09) != 0);
         const uint16_t pressure = out_sample.pressure;
-        const uint16_t thresh = g_spec.tip_pressure_threshold;
+        const uint16_t thresh = localSpec.tip_pressure_threshold;
 
         bool curPressed = false;
         if (inProximityFrames > 0 && penClick) {
             if (thresh > 0) {
-                const uint16_t releaseThresh = (thresh > 4) ? static_cast<uint16_t>(thresh * 3 / 4) : static_cast<uint16_t>(thresh > 0 ? thresh - 1 : 0);
+                const uint16_t releaseThresh = (thresh > 4) ? static_cast<uint16_t>(thresh * 3 / 4) : static_cast<uint16_t>(thresh - 1);
                 if (lastPressed) {
-                    curPressed = (pressure >= releaseThresh) && rawTip;
+                    curPressed = (pressure >= releaseThresh) && rawHwTip;
                 } else {
                     curPressed = (pressure >= thresh) && rawTip;
                 }
             } else {
-                if (lastPressed && !rawTip && pressure > 0) {
-                    curPressed = true;
-                } else {
-                    curPressed = rawTip;
-                }
+                curPressed = rawHwTip;
             }
         }
 
@@ -1066,59 +1346,97 @@ void InputDispatchThread(std::stop_token stoken) {
             lastInRange = curInRange;
         }
 
-        uint32_t curSeq = g_cfgStore.GetSequence();
-        if (curSeq != localSeq) [[unlikely]] {
-            localCfg = g_cfgStore.Load();
-            localSeq = curSeq;
-            vknx = _mm_load_pd(localCfg.knx);
-            vkny = _mm_load_pd(localCfg.kny);
-            vknc = _mm_load_pd(localCfg.knc);
-            vvscale = _mm_load_pd(localCfg.vscale);
-            vvshift = _mm_load_pd(localCfg.vshift);
-            vmx = _mm_mul_pd(vknx, vvscale);
-            vmy = _mm_mul_pd(vkny, vvscale);
-            vmc = FmaddPd(vknc, vvscale, vvshift);
-        }
-
-        if (rx == lastRawX && ry == lastRawY && !leftBtnEdge && !rightBtnEdge && curSeq == localSeq) [[unlikely]] {
+        if (rx == lastRawX && ry == lastRawY && !leftBtnEdge && !rightBtnEdge &&
+            localSeq == prevSeq && !extrapolator.HasActiveLead()) [[unlikely]] {
             if (g_debugMode) g_reportsDeduped.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
-        // Reflex / Ultra-Low Latency: if a newer packet is already in the queue and there is
-        // no pending button state change, discard intermediate move and immediately process freshest packet
-        if (!leftBtnEdge && !rightBtnEdge && !g_packetRing.Empty()) {
-            if (g_debugMode) g_reportsDeduped.fetch_add(1, std::memory_order_relaxed);
-            lastRawX = rx;
-            lastRawY = ry;
-            continue;
+        if (!leftBtnEdge && !rightBtnEdge && !g_calibrate && !dumpReportsFp) {
+            while (true) {
+                const RawPacket* nextPkt = g_packetRing.Peek();
+                if (!nextPkt || nextPkt->len < 4 || nextPkt->endpointIdx != static_cast<uint32_t>(endpointIdx)) {
+                    break;
+                }
+                PenSample nextSample{};
+                if (DecodeSample(nextPkt->data, static_cast<int>(nextPkt->len), localSpec, nextSample) != DecodeReason::Ok) {
+                    break;
+                }
+                if ((nextSample.flags & 0x0D) != (out_sample.flags & 0x0D)) {
+                    break;
+                }
+                if (thresh > 0 && penClick) {
+                    const uint16_t releaseThresh = (thresh > 4) ? static_cast<uint16_t>(thresh * 3 / 4) : static_cast<uint16_t>(thresh - 1);
+                    const bool nextRawTip = ((nextSample.flags & 1) != 0);
+                    const bool nextRawHwTip = ((nextSample.flags & 0x09) != 0);
+                    const bool nextPressed = lastPressed
+                        ? ((nextSample.pressure >= releaseThresh) && nextRawHwTip)
+                        : ((nextSample.pressure >= thresh) && nextRawTip);
+                    if (nextPressed != curPressed) {
+                        break;
+                    }
+                }
+                if (localCfg.extrapolation || localCfg.filter_percent > 0 || localCfg.extrapolation_mm > 0.0) {
+                    const __m128d vfxSkip = _mm_set1_pd(static_cast<double>(out_sample.raw_x));
+                    const __m128d vfySkip = _mm_set1_pd(static_cast<double>(out_sample.raw_y));
+                    const __m128d voutSkip = FmaddPd(vfxSkip, vmx, FmaddPd(vfySkip, vmy, vmc));
+                    const double skipX = _mm_cvtsd_f64(voutSkip);
+                    const double skipY = _mm_cvtsd_f64(_mm_unpackhi_pd(voutSkip, voutSkip));
+                    double dummyX = 0.0, dummyY = 0.0;
+                    FilterParams extraSkip;
+                    ComputeFilterParams(localCfg.filter_percent, extraSkip);
+                    extrapolator.Update(skipX, skipY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), extraSkip, localCfg.extrapolation_mm, dummyX, dummyY);
+                }
+                if (nextPkt->qpc > curNowQpc) {
+                    uint64_t intv = nextPkt->qpc - curNowQpc;
+                    if (intv >= (static_cast<uint64_t>(g_qpcFreq.QuadPart) / 5000) &&
+                        intv <= (static_cast<uint64_t>(g_qpcFreq.QuadPart) / 50)) {
+                        localMeasuredIntervalQpc = (localMeasuredIntervalQpc == 0) ? intv : ((localMeasuredIntervalQpc * 7 + intv) / 8);
+                    }
+                    localLastReportQpc = nextPkt->qpc;
+                }
+                if (g_debugMode) g_reportsDeduped.fetch_add(1, std::memory_order_relaxed);
+                out_sample = nextSample;
+                rx = out_sample.raw_x;
+                ry = out_sample.raw_y;
+                curNowQpc = nextPkt->qpc;
+                prevPacket.qpc = curNowQpc;
+                prevPacket.x = rx;
+                prevPacket.y = ry;
+                out_sample.qpc = curNowQpc;
+                g_packetRing.Pop();
+            }
         }
         lastRawX = rx;
         lastRawY = ry;
 
         const __m128d vfx = _mm_set1_pd(static_cast<double>(out_sample.raw_x));
         const __m128d vfy = _mm_set1_pd(static_cast<double>(out_sample.raw_y));
-        const __m128d vn = FmaddPd(vfx, vknx, FmaddPd(vfy, vkny, vknc));
-        const __m128d cmpLo = _mm_cmplt_pd(vn, vZero);
-        const __m128d cmpHi = _mm_cmpgt_pd(vn, vOne);
-        const bool isOutside = (_mm_movemask_pd(_mm_or_pd(cmpLo, cmpHi)) != 0);
+        __m128d vn = vZero;
+        bool isOutside = false;
+        __m128d vout;
+        if (localCfg.clip_area || g_debugMode || g_calibrate) [[unlikely]] {
+            vn = FmaddPd(vfx, vknx, FmaddPd(vfy, vkny, vknc));
+            const __m128d cmpLo = _mm_cmplt_pd(vn, vZero);
+            const __m128d cmpHi = _mm_cmpgt_pd(vn, vOne);
+            isOutside = (_mm_movemask_pd(_mm_or_pd(cmpLo, cmpHi)) != 0);
+            vout = FmaddPd(vn, vvscale, vvshift);
+        } else {
+            vout = FmaddPd(vfx, vmx, FmaddPd(vfy, vmy, vmc));
+        }
 
-        __m128d vout = localCfg.clip_area ? FmaddPd(vn, vvscale, vvshift) : FmaddPd(vfx, vmx, FmaddPd(vfy, vmy, vmc));
-
-        // Adaptive Kinematic Extrapolation:
-        ExtrapolationConfig extraCfg;
-        extraCfg.enabled = g_extrapolation;
-        extraCfg.tau_ms = g_extrapolationTau;
-
+        // Adaptive Kinematic Extrapolation & 1-Euro Filter:
         const bool isClipped = (localCfg.clip_area && isOutside);
         if (isClipped) [[unlikely]] {
             extrapolator.Reset();
-        } else if (extraCfg.enabled) {
-            alignas(16) double rawVout[2];
-            _mm_store_pd(rawVout, vout);
-            double extrapX = rawVout[0];
-            double extrapY = rawVout[1];
-            extrapolator.Update(rawVout[0], rawVout[1], curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), extraCfg, extrapX, extrapY);
+        } else if (localCfg.filter_percent > 0 || localCfg.extrapolation_mm > 0.0 || localCfg.extrapolation) {
+            const double rawOutX = _mm_cvtsd_f64(vout);
+            const double rawOutY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
+            double extrapX = rawOutX;
+            double extrapY = rawOutY;
+            FilterParams fp;
+            ComputeFilterParams(localCfg.filter_percent, fp);
+            extrapolator.Update(rawOutX, rawOutY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), fp, localCfg.extrapolation_mm, extrapX, extrapY);
             vout = _mm_set_pd(extrapY, extrapX);
         } else {
             extrapolator.Reset();
@@ -1140,6 +1458,8 @@ void InputDispatchThread(std::stop_token stoken) {
             s.raw_y = out_sample.raw_y;
             s.px = curPx;
             s.py = curPy;
+            s.si_x = curPx;
+            s.si_y = curPy;
             s.un = norm_uv[0];
             s.vn = norm_uv[1];
             s.pressure = static_cast<uint16_t>(out_sample.pressure);
@@ -1179,8 +1499,8 @@ void InputDispatchThread(std::stop_token stoken) {
             if (frame_count % 64 == 0) {
                 alignas(16) double un_vn[2];
                 _mm_store_pd(un_vn, vn);
-                double inv_sx = g_spec.phys_w / static_cast<double>(g_spec.max_x);
-                double inv_sy = g_spec.phys_h / static_cast<double>(g_spec.max_y);
+                double inv_sx = localSpec.phys_w / static_cast<double>(localSpec.max_x);
+                double inv_sy = localSpec.phys_h / static_cast<double>(localSpec.max_y);
                 printf("[TRACE] frame=%llu raw=(%d,%d) -> mm=(%.2f,%.2f) -> un/vn=(%.5f,%.5f) -> px=(%d,%d) | min=(%d,%d) max=(%d,%d)\n",
                     (unsigned long long)frame_count, out_sample.raw_x, out_sample.raw_y,
                     out_sample.raw_x * inv_sx, out_sample.raw_y * inv_sy,
@@ -1195,7 +1515,7 @@ void InputDispatchThread(std::stop_token stoken) {
         }
         lastPackedDxy = packedDxy;
 
-        *reinterpret_cast<uint64_t*>(&mouseInput.mi.dx) = packedDxy;
+        std::memcpy(&mouseInput.mi.dx, &packedDxy, sizeof(packedDxy));
 #ifndef MOUSEEVENTF_MOVE_NOCOALESCE
 #define MOUSEEVENTF_MOVE_NOCOALESCE 0x2000
 #endif
@@ -1208,13 +1528,13 @@ void InputDispatchThread(std::stop_token stoken) {
         }
         mouseInput.mi.dwFlags = dwFlags;
 
-        if (DirectSendInput(1, &mouseInput, sizeof(INPUT)) == 0) {
+        if (DirectSendInput(1, &mouseInput, sizeof(INPUT)) == 0) [[unlikely]] {
             DWORD nowTick = GetTickCount();
             if (nowTick - lastErrTime > 1000) {
                 LogMessage("ERROR: SendInput failed with error " + std::to_string(GetLastError()));
                 lastErrTime = nowTick;
             }
-        } else {
+        } else if (g_debugMode) [[unlikely]] {
             LARGE_INTEGER postInput;
             QueryPerformanceCounter(&postInput);
             uint64_t endQpc = static_cast<uint64_t>(postInput.QuadPart);
@@ -1239,9 +1559,8 @@ void InputDispatchThread(std::stop_token stoken) {
 }
 
 void StartDriverPipeline() {
-    if (!g_hPacketReady) {
-        g_hPacketReady = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-    }
+    g_specStore.Store(g_spec.ToRuntimeSpec());
+
     if (!g_hDeviceChangeEvent) {
         g_hDeviceChangeEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     }
@@ -1256,9 +1575,7 @@ void StopDriverPipeline() {
     g_readerThread.request_stop();
     g_dispatchThread.request_stop();
 
-    if (g_hPacketReady) {
-        SetEvent(g_hPacketReady);
-    }
+    NotifyDispatcher();
     HANDLE hDev = g_hDevice.load(std::memory_order_acquire);
     if (hDev != INVALID_HANDLE_VALUE) {
         CancelIoEx(hDev, nullptr);
@@ -1270,5 +1587,4 @@ void StopDriverPipeline() {
     if (g_dispatchThread.joinable()) g_dispatchThread.join();
 
     if (g_hDeviceChangeEvent) { CloseHandle(g_hDeviceChangeEvent); g_hDeviceChangeEvent = NULL; }
-    if (g_hPacketReady) { CloseHandle(g_hPacketReady); g_hPacketReady = NULL; }
 }

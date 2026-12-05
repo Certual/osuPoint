@@ -39,6 +39,16 @@ const std::vector<GoldenVector> test_vectors = {
     { "V19 - Wacom Bluetooth Hover",  { 0xC2, 0x41, 0x3C, 0x20, 0x18, 0x25, 0x00, 0x00, 0x00, 0x00 }, true, 8252, 9496, 0 },
     { "V20 - Wacom Bluetooth Lift",   { 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
     { "V21 - Wacom X Coord 0xC0 Valid", { 0x02, 0x41, 0xC0, 0x20, 0x18, 0x25, 0x00, 0x00, 0x00, 0x00 }, true, 0x20C0, 9496, 0 },
+    { "V22 - Huion ExpressKey Reject (0xE0)", { 0x08, 0xE0, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V23 - Huion TouchStrip Reject (0xF0)", { 0x08, 0xF0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V24 - VEIKK ExpressKey Reject (0x42)", { 0x02, 0x42, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V25 - VEIKK Pen Lift (0x41 0xC0)",     { 0x02, 0x41, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V26 - XP-Pen 24-bit High-Res",        { 0x02, 0x81, 0x10, 0x27, 0x20, 0x4E, 0xFF, 0x1F, 0x01, 0x01, 0x00, 0x00 }, true, 0x12710, 0x14E20, 0x1FFF },
+    { "V27 - Wacom Pro 24-bit (0x10)",       { 0x10, 0x81, 0x10, 0x27, 0x01, 0x20, 0x4E, 0x01, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, true, 0x12710, 0x14E20, 5 },
+    { "V28 - XP-Pen Hover 0x80 Non-Zero",     { 0x02, 0x80, 0x64, 0x09, 0x40, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, true, 0x0964, 0x0640, 0 },
+    { "V29 - Huion Pen Lift 0x00 Reject",     { 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V30 - Artisul Zero-Frame Lift Reject", { 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V31 - VEIKK Invalid Status 0x00",      { 0x02, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
 };
 
 
@@ -46,20 +56,22 @@ const std::vector<GoldenVector> test_vectors = {
 static void RunTransformTests();
 static void RunExtrapolationTests();
 void RunSelfTest() {
-    ous_log(LogLevel::INFO, "SelfTst", "Running selftest with V1-V21 Reference Golden Vectors");
+    ous_log(LogLevel::INFO, "SelfTst", "Running selftest with V1-V31 Reference Golden Vectors");
     int passed = 0;
     for (const auto& v : test_vectors) {
         TabletSpec spec{};
-        if (v.name.find("Wacom") != std::string::npos || v.name.find("CTL") != std::string::npos || v.name.find("Invalid") != std::string::npos || v.name.find("Extreme") != std::string::npos || v.name.find("Short") != std::string::npos || v.name.find("Missing") != std::string::npos || v.name.find("V9") != std::string::npos || v.name.find("V12") != std::string::npos) {
-            spec.vid = 0x056A;
-            spec.report_id = 0x02;
-            spec.x_offset = 2;
-            spec.y_offset = 4;
+        if (v.name.find("VEIKK") != std::string::npos) {
+            spec.vid = 0x2FEB;
         } else if (v.name.find("XP-Pen") != std::string::npos) {
             spec.vid = 0x28BD;
             spec.report_id = 0x02;
             spec.x_offset = 2;
             spec.y_offset = 4;
+            if (v.name.find("24-bit") != std::string::npos) {
+                spec.coord_bits = 24;
+                spec.max_x = 200000;
+                spec.max_y = 200000;
+            }
         } else if (v.name.find("Huion") != std::string::npos || v.name.find("V11") != std::string::npos) {
             spec.vid = 0x256C;
             spec.report_id = 0x08;
@@ -68,12 +80,25 @@ void RunSelfTest() {
             if (v.name.find("17-bit") != std::string::npos) {
                 spec.coord_bits = 17;
             }
-        } else if (v.name.find("VEIKK") != std::string::npos) {
-            spec.vid = 0x2FEB;
+        } else if (v.name.find("Artisul") != std::string::npos) {
+            spec.vid = VendorID::Artisul;
+            spec.report_id = 0x02;
+            spec.x_offset = 2;
+            spec.y_offset = 4;
+        } else if (v.name.find("Wacom") != std::string::npos || v.name.find("CTL") != std::string::npos || v.name.find("Invalid") != std::string::npos || v.name.find("Extreme") != std::string::npos || v.name.find("Short") != std::string::npos || v.name.find("Missing") != std::string::npos || v.name.find("V9") != std::string::npos || v.name.find("V12") != std::string::npos) {
+            spec.vid = 0x056A;
+            spec.report_id = 0x02;
+            spec.x_offset = 2;
+            spec.y_offset = 4;
+            if (v.name.find("24-bit") != std::string::npos) {
+                spec.coord_bits = 24;
+                spec.report_id = 0x10;
+                spec.y_offset = 5;
+            }
         }
         
-        spec.max_x = 100000;
-        spec.max_y = 100000;
+        spec.max_x = 2000000;
+        spec.max_y = 2000000;
 
         int32_t out_x = 0, out_y = 0;
         PenSample out_sample{};
@@ -387,5 +412,4 @@ static void RunExtrapolationTests() {
 
     ous_log(LogLevel::INFO, "SelfTst", "Adaptive Kinematic Extrapolation tests completed successfully.");
 }
-
 

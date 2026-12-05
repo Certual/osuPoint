@@ -19,13 +19,8 @@ typedef BOOL(WINAPI* pfnSetProcessDpiAwarenessContext)(DPI_AWARENESS_CONTEXT);
 #define DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 ((DPI_AWARENESS_CONTEXT)-4)
 #endif
 
-#ifndef ThreadPowerThrottling
-#define ThreadPowerThrottling static_cast<THREAD_INFORMATION_CLASS>(1)
-#endif
-
-#ifndef ProcessPowerThrottling
-#define ProcessPowerThrottling static_cast<PROCESS_INFORMATION_CLASS>(4)
-#endif
+constexpr auto kThreadPowerThrottling = static_cast<THREAD_INFORMATION_CLASS>(3);
+constexpr auto kProcessPowerThrottling = static_cast<PROCESS_INFORMATION_CLASS>(4);
 
 #ifndef THREAD_POWER_THROTTLING_CURRENT_VERSION
 typedef struct _THREAD_POWER_THROTTLING_STATE {
@@ -105,13 +100,19 @@ void DisablePowerThrottling() noexcept {
     ppts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     ppts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
     ppts.StateMask = 0;
-    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &ppts, sizeof(ppts));
+    if (!SetProcessInformation(GetCurrentProcess(), kProcessPowerThrottling, &ppts, sizeof(ppts))) {
+        ppts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        SetProcessInformation(GetCurrentProcess(), kProcessPowerThrottling, &ppts, sizeof(ppts));
+    }
 
     THREAD_POWER_THROTTLING_STATE tpts{};
     tpts.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
-    tpts.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED | THREAD_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    tpts.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
     tpts.StateMask = 0;
-    SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &tpts, sizeof(tpts));
+    SetThreadInformation(GetCurrentThread(), kThreadPowerThrottling, &tpts, sizeof(tpts));
+
+    SetProcessPriorityBoost(GetCurrentProcess(), FALSE);
+    SetThreadPriorityBoost(GetCurrentThread(), FALSE);
 }
 
 AffinityConfig CalculateThreadAffinity() noexcept {
@@ -123,11 +124,11 @@ AffinityConfig CalculateThreadAffinity() noexcept {
     }
 
     DWORD returnLength = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &returnLength);
+    GetLogicalProcessorInformationEx(RelationAll, nullptr, &returnLength);
     if (returnLength == 0) return result;
 
     std::vector<BYTE> buffer(returnLength);
-    if (!GetLogicalProcessorInformationEx(RelationProcessorCore,
+    if (!GetLogicalProcessorInformationEx(RelationAll,
         reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data()), &returnLength)) {
         return result;
     }
@@ -147,12 +148,58 @@ AffinityConfig CalculateThreadAffinity() noexcept {
         }
     }
 
+    // Identify L3 cache masks
+    DWORD_PTR l3Masks[16] = {};
+    int l3Count = 0;
+    {
+        BYTE* ptr = buffer.data();
+        BYTE* end = ptr + returnLength;
+        while (ptr < end && l3Count < 16) {
+            auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
+            if (cur->Relationship == RelationCache && cur->Cache.Level == 3) {
+                DWORD_PTR mask = cur->Cache.GroupMask.Mask & processAffinity;
+                if (mask != 0) {
+                    l3Masks[l3Count++] = mask;
+                }
+            }
+            ptr += cur->Size;
+        }
+    }
+
+    // Find the primary L3 cache containing the most performance cores
+    DWORD_PTR primaryL3Mask = 0;
+    if (l3Count > 0) {
+        int bestCoreCount = -1;
+        int bestL3Idx = 0;
+        for (int i = 0; i < l3Count; ++i) {
+            int count = 0;
+            BYTE* ptr = buffer.data();
+            BYTE* end = ptr + returnLength;
+            while (ptr < end) {
+                auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
+                if (cur->Relationship == RelationProcessorCore && cur->Processor.EfficiencyClass == maxEfficiency) {
+                    if (cur->Processor.GroupCount > 0 && (cur->Processor.GroupMask[0].Mask & l3Masks[i]) != 0) {
+                        count++;
+                    }
+                }
+                ptr += cur->Size;
+            }
+            if (count > bestCoreCount) {
+                bestCoreCount = count;
+                bestL3Idx = i;
+            }
+        }
+        if (bestCoreCount > 0) {
+            primaryL3Mask = l3Masks[bestL3Idx];
+        }
+    }
+
     DWORD_PTR pCoreMasks[64] = {};
     int pCoreCount = 0;
     bool core0Found = false;
     DWORD_PTR core0Mask = 0;
 
-    {
+    auto collectCores = [&](bool inPrimaryL3) {
         BYTE* ptr = buffer.data();
         BYTE* end = ptr + returnLength;
         while (ptr < end && pCoreCount < 64) {
@@ -162,12 +209,28 @@ AffinityConfig CalculateThreadAffinity() noexcept {
                 if (mask != 0) {
                     if (!core0Found) { core0Mask = mask; core0Found = true; }
                     if (cur->Processor.EfficiencyClass == maxEfficiency) {
-                        pCoreMasks[pCoreCount++] = mask;
+                        bool matches = (primaryL3Mask == 0) || ((mask & primaryL3Mask) != 0);
+                        if (matches == inPrimaryL3) {
+                            bool already = false;
+                            for (int k = 0; k < pCoreCount; ++k) {
+                                if (pCoreMasks[k] == mask) { already = true; break; }
+                            }
+                            if (!already) {
+                                pCoreMasks[pCoreCount++] = mask;
+                            }
+                        }
                     }
                 }
             }
             ptr += cur->Size;
         }
+    };
+
+    if (primaryL3Mask != 0) {
+        collectCores(true);
+        collectCores(false);
+    } else {
+        collectCores(false);
     }
 
     auto maskToCore = [](DWORD_PTR mask) noexcept -> std::pair<DWORD_PTR, DWORD> {
@@ -177,10 +240,19 @@ AffinityConfig CalculateThreadAffinity() noexcept {
     };
 
     if (pCoreCount >= 1) {
-        int targetReader = (std::min)(pCoreCount - 1, 3);
-        int targetDisp = (pCoreCount >= 4) ? 2 : (pCoreCount >= 3) ? 1 : 0;
-        auto [rMask, rCore] = maskToCore(pCoreMasks[targetReader]);
-        auto [dMask, dCore] = maskToCore(pCoreMasks[targetDisp]);
+        int targetDisp = (pCoreCount >= 4) ? 2 : ((pCoreCount >= 3) ? 1 : ((pCoreCount > 1) ? 1 : 0));
+        int targetReader = (pCoreCount >= 4) ? 3 : ((pCoreCount >= 3) ? 2 : 0);
+
+        DWORD_PTR rRaw = pCoreMasks[targetReader];
+        DWORD_PTR dRaw = pCoreMasks[targetDisp];
+
+        if (pCoreCount > 1) {
+            if ((rRaw & ~1ULL) != 0) rRaw &= ~1ULL;
+            if ((dRaw & ~1ULL) != 0) dRaw &= ~1ULL;
+        }
+
+        auto [rMask, rCore] = maskToCore(rRaw);
+        auto [dMask, dCore] = maskToCore(dRaw);
         result.reader = rMask;
         result.readerCore = rCore;
         result.dispatcher = dMask;
@@ -448,64 +520,239 @@ void ConsoleUnlock() noexcept {
     s_consoleLock.clear(std::memory_order_release);
 }
 
+static int CountVisibleColumns(const char* s) noexcept {
+    int cols = 0;
+    const char* p = s;
+    while (*p) {
+        if (*p == '\x1b' && p[1] == '[') {
+            p += 2;
+            while (*p && !(*p >= '@' && *p <= '~')) ++p;
+            if (*p) ++p;
+            continue;
+        }
+        unsigned char uc = static_cast<unsigned char>(*p);
+        if ((uc & 0xC0) != 0x80) {
+            cols++;
+        }
+        ++p;
+    }
+    return cols;
+}
+
+static int AppendClippedRow(char* dst, size_t dstCap, int dstLen, int row, int maxCols, const char* text) noexcept {
+    if (dstLen < 0 || static_cast<size_t>(dstLen) + 32 >= dstCap) return dstLen;
+    int n = snprintf(dst + dstLen, dstCap - static_cast<size_t>(dstLen), "\x1b[%d;1H\x1b[2K", row);
+    if (n > 0) dstLen += n;
+
+    int visCols = 0;
+    bool hasAnsi = false;
+    const char* p = text;
+    while (*p && static_cast<size_t>(dstLen) + 12 < dstCap) {
+        if (*p == '\x1b' && p[1] == '[') {
+            hasAnsi = true;
+            const char* seqStart = p;
+            p += 2;
+            while (*p && !(*p >= '@' && *p <= '~')) ++p;
+            if (*p) ++p;
+            size_t seqLen = static_cast<size_t>(p - seqStart);
+            if (static_cast<size_t>(dstLen) + seqLen + 8 < dstCap) {
+                std::memcpy(dst + dstLen, seqStart, seqLen);
+                dstLen += static_cast<int>(seqLen);
+            }
+            continue;
+        }
+
+        unsigned char uc = static_cast<unsigned char>(*p);
+        int charBytes = 1;
+        if ((uc & 0xE0) == 0xC0) charBytes = 2;
+        else if ((uc & 0xF0) == 0xE0) charBytes = 3;
+        else if ((uc & 0xF8) == 0xF0) charBytes = 4;
+
+        if (visCols + 1 > maxCols) break;
+        if (static_cast<size_t>(dstLen) + static_cast<size_t>(charBytes) + 8 >= dstCap) break;
+
+        for (int i = 0; i < charBytes && *p; ++i) {
+            dst[dstLen++] = *p++;
+        }
+        visCols++;
+    }
+
+    if (hasAnsi && static_cast<size_t>(dstLen) + 6 < dstCap) {
+        std::memcpy(dst + dstLen, "\x1b[0m", 4);
+        dstLen += 4;
+    }
+    if (static_cast<size_t>(dstLen) + 2 < dstCap) {
+        dst[dstLen++] = '\n';
+        dst[dstLen] = '\0';
+    }
+    return dstLen;
+}
+
 void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
     if (!g_debugMode) return;
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!hOut || hOut == INVALID_HANDLE_VALUE) return;
 
+    CONSOLE_SCREEN_BUFFER_INFO csbi{};
+    int cols = 120;
+    if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        int winCols = static_cast<int>(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+        cols = (winCols > 0) ? winCols : (csbi.dwSize.X > 0 ? static_cast<int>(csbi.dwSize.X) : 120);
+    }
+    cols = (std::clamp)(cols, 60, 240);
+    const int maxCols = cols - 1;
+
     char buf[4096];
     int len = 0;
     len += snprintf(buf + len, sizeof(buf) - len, "\x1b[s");
+
+    char line[512];
+
     if (t.connected) {
-        len += snprintf(buf + len, sizeof(buf) - len,
-            "\x1b[1;1H\x1b[2K\x1b[1;36mosu!Point Telemetry & Diagnostics\x1b[0m\n"
-            "\x1b[2;1H\x1b[2KDevice:   %s (0x%04X:0x%04X) | Phys: %.1f x %.1f mm | Max: %u x %u | MaxP: %u\n"
-            "\x1b[3;1H\x1b[2KDisplay:  Monitor #%d (%d x %d) at (%d, %d) | Virtual Desktop: %d x %d\n"
-            "\x1b[4;1H\x1b[2KArea:     %.1f x %.1f mm at (%.1f, %.1f) | Rot: %.1f deg | Ratio: %s | Clip: %d | Lock: %d\n"
-            "\x1b[5;1H\x1b[2KLive Pen: Raw=(%5d, %5d) -> Norm=(%.3f, %.3f) -> Screen=(%4d, %4d) px | Range: %s\n"
-            "\x1b[6;1H\x1b[2KPen State:Pressure: %4u / %u | Tip: %s | Barrel: %s | Extrap: %s (%.1f ms)\n",
-            t.deviceName.c_str(), t.vid, t.pid, t.phys_w, t.phys_h, t.max_raw_x, t.max_raw_y, t.max_pressure,
-            t.monIdx + 1, t.monW, t.monH, t.monX, t.monY, t.deskW, t.deskH,
-            t.areaW, t.areaH, t.areaCX, t.areaCY, t.areaRot, t.areaRatio.c_str(), t.clipArea ? 1 : 0, t.lockDrag ? 1 : 0,
-            t.penRawX, t.penRawY, t.penUn, t.penVn, t.penPx, t.penPy, t.penInRange ? "IN" : "OUT",
+        len = AppendClippedRow(buf, sizeof(buf), len, 1, maxCols, "\x1b[1;36mosu!Point Telemetry & Diagnostics\x1b[0m");
+
+        snprintf(line, sizeof(line), "Device:   %s (0x%04X:0x%04X) | Phys: %.1f x %.1f mm | Max: %u x %u | MaxP: %u",
+            t.deviceName.c_str(), t.vid, t.pid, t.phys_w, t.phys_h, t.max_raw_x, t.max_raw_y, t.max_pressure);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Device:   %s (%04X:%04X) | Phys:%.0fx%.0fmm | Max:%ux%u | P:%u",
+                t.deviceName.c_str(), t.vid, t.pid, t.phys_w, t.phys_h, t.max_raw_x, t.max_raw_y, t.max_pressure);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 2, maxCols, line);
+
+        snprintf(line, sizeof(line), "Display:  Monitor #%d (%d x %d) at (%d, %d) | Virtual Desktop: %d x %d",
+            t.monIdx + 1, t.monW, t.monH, t.monX, t.monY, t.deskW, t.deskH);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Display:  Mon #%d (%dx%d @ %d,%d) | Desk: %dx%d",
+                t.monIdx + 1, t.monW, t.monH, t.monX, t.monY, t.deskW, t.deskH);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 3, maxCols, line);
+
+        snprintf(line, sizeof(line), "Area:     %.1f x %.1f mm at (%.1f, %.1f) | Rot: %.1f deg | Ratio: %s | Clip: %d | Lock: %d",
+            t.areaW, t.areaH, t.areaCX, t.areaCY, t.areaRot, t.areaRatio.c_str(), t.clipArea ? 1 : 0, t.lockDrag ? 1 : 0);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Area:     %.1fx%.1fmm (%.1f,%.1f) Rot:%.1f Ratio:%s C:%d L:%d",
+                t.areaW, t.areaH, t.areaCX, t.areaCY, t.areaRot, t.areaRatio.c_str(), t.clipArea ? 1 : 0, t.lockDrag ? 1 : 0);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 4, maxCols, line);
+
+        snprintf(line, sizeof(line), "Live Pen: Raw=(%5d, %5d) -> Norm=(%.3f, %.3f) -> Screen=(%4d, %4d) px [SendInput: %5d, %5d] | Range: %s",
+            t.penRawX, t.penRawY, t.penUn, t.penVn, t.penPx, t.penPy, t.penSiX, t.penSiY, t.penInRange ? "IN" : "OUT");
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Live Pen: Raw(%d,%d)->Norm(%.2f,%.2f)->Scr(%d,%d)[SI:%d,%d] | %s",
+                t.penRawX, t.penRawY, t.penUn, t.penVn, t.penPx, t.penPy, t.penSiX, t.penSiY, t.penInRange ? "IN" : "OUT");
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 5, maxCols, line);
+
+        snprintf(line, sizeof(line), "Pen State:Pressure: %4u / %u | Tip: %s | Barrel: %s | Extrap: %s (%.1f ms)",
             t.penPressure, t.max_pressure, t.penTip ? "DOWN" : "UP", t.penBarrel ? "DOWN" : "UP",
             t.extrapEnabled ? "ON" : "OFF", t.extrapTau);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Pen State:P:%u/%u | Tip:%s | Brl:%s | Extrap:%s(%.1fms)",
+                t.penPressure, t.max_pressure, t.penTip ? "DOWN" : "UP", t.penBarrel ? "DOWN" : "UP",
+                t.extrapEnabled ? "ON" : "OFF", t.extrapTau);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 6, maxCols, line);
 
-        len += snprintf(buf + len, sizeof(buf) - len, "\x1b[7;1H\x1b[2KTrajectory:");
         if (t.historyCount > 0) {
-            for (size_t i = 0; i < t.historyCount; ++i) {
-                len += snprintf(buf + len, sizeof(buf) - len, " [%zu](%d,%d)->(%d,%d)",
+            const size_t cnt = (std::min)(t.historyCount, static_cast<size_t>(4));
+            char ptFull[4][48]{};
+            int ptLen[4]{};
+            int totalFullLen = 11; // "Trajectory:"
+            for (size_t i = 0; i < cnt; ++i) {
+                ptLen[i] = snprintf(ptFull[i], sizeof(ptFull[i]), " [%zu](%d,%d)->(%d,%d)",
                     i + 1, t.history[i].rx, t.history[i].ry, t.history[i].px, t.history[i].py);
+                totalFullLen += ptLen[i];
+            }
+
+            if (totalFullLen <= maxCols) {
+                int pos = snprintf(line, sizeof(line), "Trajectory:");
+                for (size_t i = 0; i < cnt; ++i) {
+                    pos += snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), "%s", ptFull[i]);
+                }
+            } else {
+                // Prioritize the newest samples ([cnt] backwards) so the latest point is never clipped
+                size_t startIdx = cnt - 1;
+                int accLen = 14 + ptLen[cnt - 1]; // "Trajectory: .." + newest sample
+                while (startIdx > 0) {
+                    if (accLen + ptLen[startIdx - 1] <= maxCols) {
+                        accLen += ptLen[startIdx - 1];
+                        startIdx--;
+                    } else {
+                        break;
+                    }
+                }
+                if (accLen <= maxCols) {
+                    int pos = snprintf(line, sizeof(line), "Trajectory: ..");
+                    for (size_t i = startIdx; i < cnt; ++i) {
+                        pos += snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), "%s", ptFull[i]);
+                    }
+                } else {
+                    // Ultra-narrow fallback (< 85 cols): compact raw-only for previous point + full newest point
+                    if (cnt >= 2) {
+                        snprintf(line, sizeof(line), "Trajectory: .. [%zu](%d,%d)%s",
+                            cnt - 1, t.history[cnt - 2].rx, t.history[cnt - 2].ry, ptFull[cnt - 1]);
+                        if (CountVisibleColumns(line) > maxCols) {
+                            snprintf(line, sizeof(line), "Trajectory:%s", ptFull[cnt - 1]);
+                        }
+                    } else {
+                        snprintf(line, sizeof(line), "Trajectory:%s", ptFull[0]);
+                    }
+                }
             }
         } else {
-            len += snprintf(buf + len, sizeof(buf) - len, " [Waiting for movement...]");
+            snprintf(line, sizeof(line), "Trajectory: [Waiting for movement...]");
         }
-        len += snprintf(buf + len, sizeof(buf) - len, "\n");
+        len = AppendClippedRow(buf, sizeof(buf), len, 7, maxCols, line);
 
-        len += snprintf(buf + len, sizeof(buf) - len,
-            "\x1b[8;1H\x1b[2KPipeline: Rate: %.0f Hz (EP%d) | Packets: %.1fk ok | %llu rej | %.0f%% dedup\n"
-            "\x1b[9;1H\x1b[2KTiming:   lat p50=%uus p99=%uus max=%uus | jit: \xC2\xB1%uus | Last Err: %lu | Conn: %d\n",
-            t.hz, t.ep, t.okCount / 1000.0, static_cast<unsigned long long>(t.rejCount), t.dedupPct,
+        snprintf(line, sizeof(line), "Pipeline: Rate: %.0f Hz (EP%d) | Packets: %.1fk ok | %llu rej | %.0f%% dedup",
+            t.hz, t.ep, t.okCount / 1000.0, static_cast<unsigned long long>(t.rejCount), t.dedupPct);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Pipeline: %.0fHz(EP%d) | ok:%.1fk | rej:%llu | dedup:%.0f%%",
+                t.hz, t.ep, t.okCount / 1000.0, static_cast<unsigned long long>(t.rejCount), t.dedupPct);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 8, maxCols, line);
+
+        snprintf(line, sizeof(line), "Timing:   lat p50=%uus p99=%uus max=%uus | jit: \xC2\xB1%uus | Last Err: %lu | Conn: %d",
             t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.lastErr, t.connCount);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Timing:   lat %u/%u/%uus | jit:\xC2\xB1%uus | Err:%lu | Conn:%d",
+                t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.lastErr, t.connCount);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, line);
     } else {
-        len += snprintf(buf + len, sizeof(buf) - len,
-            "\x1b[1;1H\x1b[2K\x1b[1;33mosu!Point Telemetry & Diagnostics - WAITING\x1b[0m\n"
-            "\x1b[2;1H\x1b[2KDevice:   [Waiting for tablet connection...]\n"
-            "\x1b[3;1H\x1b[2KDisplay:  Monitor #%d (%d x %d) | Desktop: %d x %d\n"
-            "\x1b[4;1H\x1b[2KArea:     %.1f x %.1f mm at (%.1f, %.1f)\n"
-            "\x1b[5;1H\x1b[2KLive Pen: [Pen not in range]\n"
-            "\x1b[6;1H\x1b[2KPen State:Pressure: 0 | Tip: UP | Barrel: UP\n"
-            "\x1b[7;1H\x1b[2KTrajectory: -\n"
-            "\x1b[8;1H\x1b[2KPipeline: Rate: 0 Hz | ok: 0 | rej: 0\n"
-            "\x1b[9;1H\x1b[2KTiming:   lat: - | jit: -\n",
-            t.monIdx + 1, t.monW, t.monH, t.deskW, t.deskH,
+        len = AppendClippedRow(buf, sizeof(buf), len, 1, maxCols, "\x1b[1;33mosu!Point Telemetry & Diagnostics - WAITING\x1b[0m");
+        len = AppendClippedRow(buf, sizeof(buf), len, 2, maxCols, "Device:   [Waiting for tablet connection...]");
+
+        snprintf(line, sizeof(line), "Display:  Monitor #%d (%d x %d) | Desktop: %d x %d",
+            t.monIdx + 1, t.monW, t.monH, t.deskW, t.deskH);
+        len = AppendClippedRow(buf, sizeof(buf), len, 3, maxCols, line);
+
+        snprintf(line, sizeof(line), "Area:     %.1f x %.1f mm at (%.1f, %.1f)",
             t.areaW, t.areaH, t.areaCX, t.areaCY);
+        len = AppendClippedRow(buf, sizeof(buf), len, 4, maxCols, line);
+
+        len = AppendClippedRow(buf, sizeof(buf), len, 5, maxCols, "Live Pen: [Pen not in range]");
+        len = AppendClippedRow(buf, sizeof(buf), len, 6, maxCols, "Pen State:Pressure: 0 | Tip: UP | Barrel: UP");
+        len = AppendClippedRow(buf, sizeof(buf), len, 7, maxCols, "Trajectory: -");
+        len = AppendClippedRow(buf, sizeof(buf), len, 8, maxCols, "Pipeline: Rate: 0 Hz | ok: 0 | rej: 0");
+        len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, "Timing:   lat: - | jit: -");
     }
-    len += snprintf(buf + len, sizeof(buf) - len,
-        "\x1b[10;1H\x1b[2K------------------------------------------------------------------------------------\n"
-        "\x1b[11;1H\x1b[2KSystem events and diagnostics log (Scroll area below):\n"
-        "\x1b[12;1H\x1b[2K====================================================================================\n"
-        "\x1b[u");
+
+    const int sepLen = (std::min)(maxCols, 120);
+    char sepLine[128];
+    std::memset(sepLine, '-', static_cast<size_t>(sepLen));
+    sepLine[sepLen] = '\0';
+    len = AppendClippedRow(buf, sizeof(buf), len, 10, maxCols, sepLine);
+
+    len = AppendClippedRow(buf, sizeof(buf), len, 11, maxCols, "System events and diagnostics log (Scroll area below):");
+
+    std::memset(sepLine, '=', static_cast<size_t>(sepLen));
+    sepLine[sepLen] = '\0';
+    len = AppendClippedRow(buf, sizeof(buf), len, 12, maxCols, sepLine);
+
+    if (static_cast<size_t>(len) + 4 < sizeof(buf)) {
+        len += snprintf(buf + len, sizeof(buf) - static_cast<size_t>(len), "\x1b[u");
+    }
 
     ConsoleLock();
     fwrite(buf, 1, static_cast<size_t>(len), stdout);
@@ -587,6 +834,27 @@ void SetupDebugConsole(bool enable) noexcept {
             if (GetConsoleMode(hOut, &dwMode)) {
                 dwMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
                 SetConsoleMode(hOut, dwMode);
+            }
+            if (s_consoleAllocated) {
+                COORD largest = GetLargestConsoleWindowSize(hOut);
+                SHORT targetCols = (largest.X > 0) ? (std::min)(static_cast<SHORT>(140), largest.X) : static_cast<SHORT>(140);
+                SHORT targetRows = (largest.Y > 0) ? (std::min)(static_cast<SHORT>(36), largest.Y) : static_cast<SHORT>(36);
+                CONSOLE_SCREEN_BUFFER_INFO csbi{};
+                if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SHORT curWinW = static_cast<SHORT>(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+                    SHORT curWinH = static_cast<SHORT>(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+                    COORD tempBuf = {
+                        (std::max)(csbi.dwSize.X, targetCols),
+                        (std::max)(csbi.dwSize.Y, static_cast<SHORT>(2000))
+                    };
+                    SetConsoleScreenBufferSize(hOut, tempBuf);
+                    if (curWinW < targetCols || curWinH < targetRows) {
+                        SMALL_RECT winRect = { 0, 0, static_cast<SHORT>(targetCols - 1), static_cast<SHORT>(targetRows - 1) };
+                        SetConsoleWindowInfo(hOut, TRUE, &winRect);
+                    }
+                    COORD finalBuf = { targetCols, static_cast<SHORT>(2000) };
+                    SetConsoleScreenBufferSize(hOut, finalBuf);
+                }
             }
         }
 

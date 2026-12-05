@@ -1,4 +1,5 @@
 #pragma once
+#pragma warning(disable: 4324)
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -11,6 +12,7 @@ enum class InitStepType {
 
 namespace VendorID {
     constexpr uint16_t Wacom = 0x056A;
+    constexpr uint16_t Wacom2 = 0x0531;
     constexpr uint16_t XPPen = 0x28BD;
     constexpr uint16_t UCLogic = 0x5543;
     constexpr uint16_t Huion = 0x256C;
@@ -19,12 +21,16 @@ namespace VendorID {
     constexpr uint16_t Artisul = 0x2610;
     constexpr uint16_t Winbest = 0x0416;
     constexpr uint16_t Ugee = 0x2724;
+    constexpr uint16_t Xencelabs = 0x34A4;
+    constexpr uint16_t Waltop = 0x172F;
+    constexpr uint16_t Hanvon = 0x0B57;
+    constexpr uint16_t Genius = 0x0458;
 
     constexpr bool IsWacom(uint16_t vid) noexcept {
-        return vid == Wacom;
+        return vid == Wacom || vid == Wacom2;
     }
     constexpr bool IsXPPenFamily(uint16_t vid) noexcept {
-        return vid == XPPen || vid == UCLogic || vid == Ugee;
+        return vid == XPPen || vid == UCLogic || vid == Ugee || vid == Xencelabs;
     }
     constexpr bool IsHuionFamily(uint16_t vid) noexcept {
         return vid == Huion;
@@ -34,8 +40,9 @@ namespace VendorID {
     }
     constexpr bool IsKnownTabletVendor(uint16_t vid) noexcept {
         return vid == XPPen || vid == UCLogic || vid == Huion ||
-            vid == Veikk1 || vid == Veikk2 || vid == Wacom ||
-            vid == Artisul || vid == Winbest || vid == Ugee;
+            vid == Veikk1 || vid == Veikk2 || vid == Wacom || vid == Wacom2 ||
+            vid == Artisul || vid == Winbest || vid == Ugee ||
+            vid == Xencelabs || vid == Waltop || vid == Hanvon || vid == Genius;
     }
 }
 
@@ -43,6 +50,23 @@ namespace VendorID {
 struct InitStep {
     InitStepType type;
     std::vector<uint8_t> data;
+};
+
+struct RuntimeTabletSpec {
+    char name[64] = "Wacom One CTL-472";
+    uint16_t vid = 0x056A;
+    uint16_t pid = 0x037A;
+    int32_t max_x = 15200;
+    int32_t max_y = 9500;
+    double phys_w = 152.0;
+    double phys_h = 95.0;
+    int32_t report_len = 10;
+    int32_t report_id = 0x02;
+    int32_t x_offset = 2;
+    int32_t y_offset = 4;
+    int32_t coord_bits = 16;
+    uint16_t tip_pressure_threshold = 0;
+    bool is_mouse_mode = false;
 };
 
 struct TabletSpec {
@@ -61,6 +85,27 @@ struct TabletSpec {
     std::vector<InitStep> init_steps;
     int32_t coord_bits = 16;
     uint16_t tip_pressure_threshold = 0;
+
+    RuntimeTabletSpec ToRuntimeSpec() const noexcept {
+        RuntimeTabletSpec r{};
+        size_t n = (std::min)(name.size(), sizeof(r.name) - 1);
+        std::memcpy(r.name, name.data(), n);
+        r.name[n] = '\0';
+        r.vid = vid;
+        r.pid = pid;
+        r.max_x = max_x;
+        r.max_y = max_y;
+        r.phys_w = phys_w;
+        r.phys_h = phys_h;
+        r.report_len = report_len;
+        r.report_id = report_id;
+        r.x_offset = x_offset;
+        r.y_offset = y_offset;
+        r.coord_bits = coord_bits;
+        r.tip_pressure_threshold = tip_pressure_threshold;
+        r.is_mouse_mode = is_mouse_mode;
+        return r;
+    }
 };
 
 struct PenSample {
@@ -93,8 +138,11 @@ inline const char* DecodeReasonToString(DecodeReason r) noexcept {
     }
 }
 
-// 64-byte aligned transformation matrix optimized for SIMD operations
 struct alignas(64) TransformConfig {
+    alignas(16) double mx[2] = { 0.0, 0.0 }; // knx * vscale
+    alignas(16) double my[2] = { 0.0, 0.0 }; // kny * vscale
+    alignas(16) double mc[2] = { 0.5, 0.5 }; // knc * vscale + vshift
+
     alignas(16) double knx[2] = { 0.0, 0.0 }; // Normalized scale for raw_x -> [0, 1]
     alignas(16) double kny[2] = { 0.0, 0.0 }; // Normalized scale for raw_y -> [0, 1]
     alignas(16) double knc[2] = { 0.0, 0.0 }; // Normalized constant offset
@@ -109,10 +157,21 @@ struct alignas(64) TransformConfig {
     double rotation_deg = 0.0;
     int monitor_idx = 0;
 
+    double extrapolation_tau = 2.5;
+    double extrapolation_mm = 2.5;
+    int filter_percent = 25;
+    int motion_filter_percent = 40;
+    int spin_percent = 100;
     bool clip_area = false;
+    bool extrapolation = false;
+    bool unlock_limits = false;
 };
 
-DecodeReason DecodeSample(const uint8_t* report, int reportSize, const TabletSpec& spec, PenSample& out) noexcept;
+DecodeReason DecodeSample(const uint8_t* report, int reportSize, const RuntimeTabletSpec& spec, PenSample& out) noexcept;
+
+inline DecodeReason DecodeSample(const uint8_t* report, int reportSize, const TabletSpec& spec, PenSample& out) noexcept {
+    return DecodeSample(report, reportSize, spec.ToRuntimeSpec(), out);
+}
 
 // Over 160 tablet models supported natively with zero heap overhead and zero file pollution
 struct BuiltinTabletDef {
@@ -132,6 +191,18 @@ struct BuiltinTabletDef {
 };
 
 static const BuiltinTabletDef s_builtinTablets[] = {
+    { 0x256C, 0x006D, 33020, 20320, 165.10, 101.60, 12, 0x08, 2, 4, "Gaomon S620", nullptr, nullptr },
+    { 0x256C, 0x006E, 20480, 12790, 101.60, 56.60, 8, 0x07, 2, 4, "Huion H420", nullptr, nullptr },
+    { 0x256C, 0x006D, 24384, 15240, 121.92, 76.20, 12, 0x08, 2, 4, "Huion H430P", nullptr, nullptr },
+    { 0x256C, 0x006D, 32000, 20000, 160.00, 100.00, 12, 0x08, 2, 4, "Huion H640P", nullptr, nullptr },
+    { 0x256C, 0x006D, 32000, 20000, 160.00, 101.60, 12, 0x08, 2, 4, "Huion HS64", nullptr, nullptr },
+    { 0x056A, 0x03F5, 75536, 47210, 159.60, 99.75, 18, 0x10, 2, 5, "Wacom Intuos Pro S (2025)", nullptr, nullptr },
+    { 0x056A, 0x03F6, 89600, 59200, 224.00, 148.00, 18, 0x10, 2, 5, "Wacom Intuos Pro M (2025)", nullptr, nullptr },
+    { 0x056A, 0x03F7, 124400, 86400, 311.00, 216.00, 18, 0x10, 2, 5, "Wacom Intuos Pro L (2025)", nullptr, nullptr },
+    { 0x056A, 0x03CE, 15200, 9500, 152.00, 95.00, 10, 0x02, 2, 4, "Wacom One S (Gen 2)", nullptr, "0x02 0x02" },
+    { 0x056A, 0x03CF, 21600, 13500, 216.00, 135.00, 10, 0x02, 2, 4, "Wacom One M (Gen 2)", nullptr, "0x02 0x02" },
+    { 0x056A, 0x03D0, 15200, 9500, 152.00, 95.00, 10, 0x02, 2, 4, "Wacom One S (Gen 2)", nullptr, "0x02 0x02" },
+    { 0x056A, 0x03D1, 21600, 13500, 216.00, 135.00, 10, 0x02, 2, 4, "Wacom One M (Gen 2)", nullptr, "0x02 0x02" },
     { 0x256C, 0x006D, 50800, 31750, 254.00, 158.75, 12, 0x08, 2, 4, "Gaomon M106K Pro", nullptr, nullptr },
     { 0x256C, 0x006E, 40000, 25000, 200.00, 125.00, 12, 0x08, 2, 4, "Gaomon M106K", nullptr, nullptr },
     { 0x256C, 0x0064, 50800, 31750, 254.00, 158.75, 12, 0x08, 2, 4, "Gaomon 1060 Pro", nullptr, nullptr },
@@ -383,6 +454,15 @@ static const BuiltinTabletDef s_builtinTablets[] = {
     { 0x28BD, 0x0920, 22352, 13970, 223.52, 139.70, 10, 0x02, 2, 4, "XP-Pen Star G960", "0x02 0xB0 0x04", nullptr },
     { 0x28BD, 0x0917, 22860, 15240, 228.80, 152.60, 12, 0x02, 2, 4, "XP-Pen Star G960S", "0x02 0xB0 0x04", nullptr },
     { 0x28BD, 0x0918, 22860, 15240, 228.60, 152.40, 12, 0x02, 2, 4, "XP-Pen Star G960S Plus", "0x02 0xB0 0x04", nullptr },
+    { 0x28BD, 0x0937, 34998, 19686, 157.50, 88.60, 12, 0x02, 2, 4, "Xencelabs Pen Tablet Small", "0x02 0xB0 0x04", nullptr },
+    { 0x34A4, 0x0937, 34998, 19686, 157.50, 88.60, 12, 0x02, 2, 4, "Xencelabs Pen Tablet Small", "0x02 0xB0 0x04", nullptr },
+    { 0x28BD, 0x0934, 58330, 32810, 262.50, 147.60, 12, 0x02, 2, 4, "Xencelabs Pen Tablet Medium", "0x02 0xB0 0x04", nullptr },
+    { 0x34A4, 0x0934, 58330, 32810, 262.50, 147.60, 12, 0x02, 2, 4, "Xencelabs Pen Tablet Medium", "0x02 0xB0 0x04", nullptr },
+    { 0x256C, 0x006E, 42400, 26500, 106.00, 66.00, 12, 0x08, 2, 4, "Huion H420X", nullptr, nullptr },
+    { 0x256C, 0x006E, 64000, 40000, 203.20, 127.00, 12, 0x08, 2, 4, "Huion H580X", nullptr, nullptr },
+    { 0x256C, 0x006D, 48768, 30480, 121.92, 76.20, 12, 0x08, 2, 4, "Huion RTE-100", nullptr, nullptr },
+    { 0x256C, 0x006D, 64000, 40000, 160.00, 100.00, 12, 0x08, 2, 4, "Huion RTS-300", nullptr, nullptr },
+    { 0x256C, 0x006D, 50800, 31750, 127.00, 79.38, 12, 0x08, 2, 4, "Gaomon S630", nullptr, nullptr },
 };
 
 static const size_t s_builtinTabletsCount = sizeof(s_builtinTablets) / sizeof(s_builtinTablets[0]);

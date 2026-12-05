@@ -67,6 +67,8 @@ struct ConsoleTelemetry {
     int32_t penRawY = 0;
     int32_t penPx = 0;
     int32_t penPy = 0;
+    int32_t penSiX = 0;
+    int32_t penSiY = 0;
     double penUn = 0.0;
     double penVn = 0.0;
     uint16_t penPressure = 0;

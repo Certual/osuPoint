@@ -22,16 +22,31 @@ bool g_lockDrag = false;
 std::vector<AreaPreset> g_presets;
 std::string g_activePresetName = "Default";
 bool g_antialiasing = true;
+bool g_uiOutline = true;
 bool g_extrapolation = false;
 double g_extrapolationTau = 2.5;
-std::string g_activePalette = "system";
+double g_extrapolationMm = 2.5;
+int g_filterPercent = 25;
+int g_motionFilterPercent = 40;
+double g_mf_cutoff = 0.0;
+double g_mf_v_start = 15.0;
+double g_mf_v_full = 65.0;
+int g_spinPercent = 100;
+bool g_unlockLimits = false;
+std::string g_activePalette = "amber";
+std::string g_themeBase = "dark";
 std::string g_bgImagePath = "";
 bool g_copyBgImage = true;
 bool g_deleteOldBgImage = false;
 std::vector<std::string> g_copiedBgImages;
-int g_uiOpacity = 80;
-int g_bgBlur = 0;
-int g_activeTab = 0;
+int g_uiOpacity = 100;
+int g_bgBlur = 18;
+int g_uiStyle = 0;
+int g_bgBlurType = 1;
+int g_uiOutlineOpacity = 0;
+int g_uiAreaOpacity = 0;
+int g_activeTab = 1;
+int g_settingsSubTab = 0;
 std::vector<CustomPalette> g_customPalettes;
 
 std::vector<TabletSpec> g_cachedSpecs;
@@ -152,6 +167,14 @@ void ApplyBuiltinSpec(const BuiltinTabletDef& def, TabletSpec& spec) {
     spec.report_id = def.report_id;
     spec.x_offset = def.x_offset;
     spec.y_offset = def.y_offset;
+    spec.coord_bits = (def.max_x > 0x1FFFF || def.max_y > 0x1FFFF) ? 18 :
+                      ((def.max_x > 0xFFFF || def.max_y > 0xFFFF) ? 17 : 16);
+    if (VendorID::IsWacom(def.vid) && (def.report_id == 0x10 || def.y_offset == 5 || (def.max_x > 0xFFFF && def.report_len >= 16) || def.report_len >= 192)) {
+        spec.coord_bits = 24;
+        if (def.y_offset == 4) {
+            spec.y_offset = 5;
+        }
+    }
     spec.init_steps.clear();
     std::vector<uint8_t> tmp;
     ParseHexBytes(def.init_feature, tmp);
@@ -267,18 +290,20 @@ void InitAllTabletSpecs() {
         FindClose(hFind);
     }
 
+    const size_t customSpecsCount = g_cachedSpecs.size();
+    g_cachedSpecs.reserve(customSpecsCount + s_builtinTabletsCount);
     for (const auto& def : s_builtinTablets) {
-        bool exists = false;
-        for (const auto& existing : g_cachedSpecs) {
-            if (existing.vid == def.vid && existing.pid == def.pid) {
-                exists = true;
+        bool overriddenByCustom = false;
+        for (size_t i = 0; i < customSpecsCount; ++i) {
+            if (g_cachedSpecs[i].vid == def.vid && g_cachedSpecs[i].pid == def.pid) {
+                overriddenByCustom = true;
                 break;
             }
         }
-        if (!exists) {
+        if (!overriddenByCustom) {
             TabletSpec s;
             ApplyBuiltinSpec(def, s);
-            g_cachedSpecs.push_back(s);
+            g_cachedSpecs.push_back(std::move(s));
         }
     }
     g_specsCached = true;
@@ -323,10 +348,15 @@ void SaveConfig() {
     f << "pen_click=" << (g_penClick.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     f << "barrel_button=" << (g_barrelClick.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     f << "antialiasing=" << (g_antialiasing ? 1 : 0) << "\n";
-    f << "extrapolation=" << (g_extrapolation ? 1 : 0) << "\n";
-    f << "extrapolation_tau=" << FormatDouble(g_extrapolationTau) << "\n";
+    f << "ui_outline=" << (g_uiOutline ? 1 : 0) << "\n";
+    f << "extrapolation_mm=" << FormatDouble(g_extrapolationMm) << "\n";
+    f << "filter=" << g_filterPercent << "\n";
+    f << "motion_filter=" << g_motionFilterPercent << "\n";
+    f << "spin_percent=" << g_spinPercent << "\n";
     f << "debug_mode=" << (g_debugMode ? 1 : 0) << "\n";
+    f << "unlock_limits=" << (g_unlockLimits ? 1 : 0) << "\n";
     f << "palette=" << g_activePalette << "\n";
+    f << "theme_base=" << g_themeBase << "\n";
     f << "bg_image=" << g_bgImagePath << "\n";
     f << "copy_bg_image=" << (g_copyBgImage ? 1 : 0) << "\n";
     f << "delete_old_bg_image=" << (g_deleteOldBgImage ? 1 : 0) << "\n";
@@ -340,6 +370,10 @@ void SaveConfig() {
     }
     f << "ui_opacity=" << g_uiOpacity << "\n";
     f << "bg_blur=" << g_bgBlur << "\n";
+    f << "ui_style=" << g_uiStyle << "\n";
+    f << "bg_blur_type=" << g_bgBlurType << "\n";
+    f << "ui_outline_opacity=" << g_uiOutlineOpacity << "\n";
+    f << "ui_area_opacity=" << g_uiAreaOpacity << "\n";
     f << "active_tab=" << g_activeTab << "\n";
     f << "active_preset=" << g_activePresetName << "\n";
     if (g_spec.tip_pressure_threshold > 0) {
@@ -420,6 +454,9 @@ void LoadConfig() {
     std::string currentSection = "global";
     AreaPreset currentPreset{};
     CustomPalette currentPalette{};
+    bool has_extrap_mm = false;
+    bool has_old_extrap = false;
+    int old_extrap_val = 0;
 
     auto flushSection = [&]() {
         if (currentSection == "preset" && !currentPreset.name.empty()) {
@@ -507,24 +544,63 @@ void LoadConfig() {
             else if (key == "display_y" || key == "screen_y" || key == "display_offset_y" || key == "disp_y") { g_disp_y = std::atoi(valStr.c_str()); }
             else if (key == "lock_ratio") { g_lockRatio = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "ratio") { ratioStr = valStr; }
-            else if (key == "ratio_precision") { g_ratioPrecision = std::clamp(std::atoi(valStr.c_str()), 1, 8); }
+            else if (key == "ratio_precision") { g_ratioPrecision = std::atoi(valStr.c_str()); }
             else if (key == "lock_drag" || key == "lock_area") { g_lockDrag = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "clip_area" || key == "clip" || key == "lock_out_of_area" || key == "ignore_outside") { g_clipArea = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "pen_click" || key == "click" || key == "pen_button") { g_penClick.store(std::atoi(valStr.c_str()) != 0, std::memory_order_relaxed); }
             else if (key == "barrel_button" || key == "barrel_click" || key == "pen_right_click" || key == "right_click") { g_barrelClick.store(std::atoi(valStr.c_str()) != 0, std::memory_order_relaxed); }
             else if (key == "tip_pressure_threshold" || key == "pressure_threshold" || key == "pressure_min") { g_spec.tip_pressure_threshold = static_cast<uint16_t>(std::atoi(valStr.c_str())); }
             else if (key == "antialiasing" || key == "aa") { g_antialiasing = (std::atoi(valStr.c_str()) != 0); }
-            else if (key == "extrapolation" || key == "extrapolate" || key == "kinematic_extrapolation") { g_extrapolation = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "ui_outline" || key == "outline") { g_uiOutline = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "unlock_limits") { g_unlockLimits = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "extrapolation_mm" || key == "extrapolate_mm") {
+                g_extrapolationMm = val;
+                has_extrap_mm = true;
+            }
+            else if (key == "extrapolation" || key == "extrapolate" || key == "kinematic_extrapolation") {
+                has_old_extrap = true;
+                old_extrap_val = std::atoi(valStr.c_str());
+            }
             else if (key == "extrapolation_tau" || key == "extrapolate_tau" || key == "tau") {
                 double t = std::atof(valStr.c_str());
                 if (t >= 0.5 && t <= 10.0) g_extrapolationTau = t;
+            }
+            else if (key == "filter" || key == "filter_percent" || key == "one_euro_filter" || key == "smoothing") {
+                int filtVal = std::atoi(valStr.c_str());
+                if (filtVal == 1 && valStr == "1") filtVal = 25;
+                g_filterPercent = filtVal;
+            }
+            else if (key == "motion_filter" || key == "motion_smooth" || key == "motion_filter_percent") {
+                g_motionFilterPercent = std::atoi(valStr.c_str());
+            }
+            else if (key == "denoise_radius" || key == "denoise_radius_pct") {
+                // optional fine-tuning
+            }
+            else if (key == "denoise_strength" || key == "denoise_strength_pct") {
+                // optional fine-tuning
+            }
+            else if (key == "mf_cutoff" || key == "mf_cutoff_hz") {
+                g_mf_cutoff = val;
+            }
+            else if (key == "mf_v_start") {
+                g_mf_v_start = val;
+            }
+            else if (key == "mf_v_full") {
+                g_mf_v_full = val;
+            }
+            else if (key == "spin_percent" || key == "cpu_spin" || key == "latency_spin") {
+                g_spinPercent = std::clamp(std::atoi(valStr.c_str()), 0, 100);
             }
             else if (key == "debug_mode" || key == "debug") {
                 if (!g_debugCliOverride) {
                     g_debugMode = (std::atoi(valStr.c_str()) != 0);
                 }
             }
-            else if (key == "palette" || key == "theme") { g_activePalette = valStr; }
+            else if (key == "theme" || key == "theme_base" || key == "base_theme") {
+                std::string tb = ToLower(Trim(valStr));
+                if (tb == "dark" || tb == "light" || tb == "system") g_themeBase = tb;
+            }
+            else if (key == "palette") { g_activePalette = valStr; }
             else if (key == "bg_image" || key == "background" || key == "wallpaper") { g_bgImagePath = valStr; }
             else if (key == "copy_bg_image" || key == "copy_bg") { g_copyBgImage = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "delete_old_bg_image" || key == "delete_old_bg") { g_deleteOldBgImage = (std::atoi(valStr.c_str()) != 0); }
@@ -543,11 +619,55 @@ void LoadConfig() {
             }
             else if (key == "ui_opacity" || key == "opacity") { int op = std::atoi(valStr.c_str()); if (op >= 10 && op <= 100) g_uiOpacity = op; }
             else if (key == "bg_blur" || key == "blur") { int bl = std::atoi(valStr.c_str()); if (bl >= 0 && bl <= 20) g_bgBlur = bl; }
-            else if (key == "active_tab" || key == "tab") { int t = std::atoi(valStr.c_str()); if (t >= 0 && t <= 1) g_activeTab = t; }
+            else if (key == "ui_style" || key == "style" || key == "acrylic") {
+                if (ToLower(Trim(valStr)) == "acrylic") g_uiStyle = 1;
+                else g_uiStyle = std::atoi(valStr.c_str());
+            }
+            else if (key == "bg_blur_type" || key == "blur_type") {
+                std::string bt = ToLower(Trim(valStr));
+                if (bt == "acrylic") g_bgBlurType = 1;
+                else if (bt == "mosaic") g_bgBlurType = 2;
+                else if (bt == "radial") g_bgBlurType = 3;
+                else if (bt == "gaussian") g_bgBlurType = 0;
+                else g_bgBlurType = std::atoi(valStr.c_str());
+            }
+            else if (key == "ui_outline_opacity" || key == "outline_opacity") {
+                g_uiOutlineOpacity = (std::atoi(valStr.c_str()) != 0 ? 1 : 0);
+            }
+            else if (key == "ui_area_opacity" || key == "area_opacity") {
+                g_uiAreaOpacity = (std::atoi(valStr.c_str()) != 0 ? 1 : 0);
+            }
+            else if (key == "active_tab" || key == "tab") { int t = std::atoi(valStr.c_str()); if (t >= 0 && t <= 2) g_activeTab = t; }
             else if (key == "active_preset" || key == "preset") { g_activePresetName = valStr; }
         }
     }
     flushSection();
+
+    if (!has_extrap_mm) {
+        if (has_old_extrap) {
+            if (old_extrap_val == 1) {
+                g_extrapolationMm = 1.5;
+            } else if (old_extrap_val > 0) {
+                g_extrapolationMm = static_cast<double>(old_extrap_val) * 0.05;
+            } else {
+                g_extrapolationMm = 0.0;
+            }
+        }
+    }
+
+    if (!g_unlockLimits) {
+        g_ratioPrecision = std::clamp(g_ratioPrecision, 1, 8);
+        g_extrapolationMm = std::clamp(g_extrapolationMm, 0.0, 5.0);
+        g_filterPercent = std::clamp(g_filterPercent, 0, 100);
+        g_motionFilterPercent = std::clamp(g_motionFilterPercent, 0, 100);
+    } else {
+        g_ratioPrecision = std::clamp(g_ratioPrecision, 1, 16);
+        g_extrapolationMm = std::clamp(g_extrapolationMm, 0.0, 1000.0);
+        if (g_filterPercent < 0) g_filterPercent = 0;
+        if (g_motionFilterPercent < 0) g_motionFilterPercent = 0;
+    }
+    g_uiStyle = std::clamp(g_uiStyle, 0, 1);
+    g_bgBlurType = std::clamp(g_bgBlurType, 0, 3);
 
     g_target_monitor_idx = mon;
 
@@ -576,6 +696,7 @@ void LoadConfig() {
     }
 
     SetupDebugConsole(g_debugMode);
+    g_specStore.Store(g_spec.ToRuntimeSpec());
 
     UpdateStatusText();
 
@@ -586,6 +707,7 @@ void LoadConfig() {
         UpdateOpacityDisplay();
         UpdateBlurDisplay();
         UpdateExtrapolateDisplay();
+        UpdateSpinDisplay();
         ApplyBgBlur();
         InvalidateRect(g_hwnd, NULL, TRUE);
     }
@@ -727,5 +849,4 @@ void DeleteCustomPalette(const std::string& name) {
         SaveConfig();
     }
 }
-
 

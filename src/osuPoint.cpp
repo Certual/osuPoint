@@ -4,6 +4,7 @@
 #include "driver_pipeline.h"
 #include "config_manager.h"
 #include "ui_view.h"
+#include "cli.h"
 #include <fstream>
 #include <io.h>
 #include <fcntl.h>
@@ -11,29 +12,6 @@
 #pragma code_seg(".text$cold")
 
 bool g_debugCliOverride = false;
-
-static void AttachConsoleIO() {
-    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD type = (hOut != INVALID_HANDLE_VALUE && hOut != nullptr) ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
-    if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK) {
-        int fd = _open_osfhandle(reinterpret_cast<intptr_t>(hOut), _O_TEXT);
-        if (fd >= 0) {
-            FILE* fp = _fdopen(fd, "w");
-            if (fp) {
-                *stdout = *fp;
-                setvbuf(stdout, NULL, _IONBF, 0);
-            }
-        }
-        return;
-    }
-    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-        FILE* fp = nullptr;
-        freopen_s(&fp, "CONOUT$", "w", stdout);
-        freopen_s(&fp, "CONOUT$", "w", stderr);
-        setvbuf(stdout, NULL, _IONBF, 0);
-        setvbuf(stderr, NULL, _IONBF, 0);
-    }
-}
 
 static void RunDiagnosticProbe() {
     AttachConsoleIO();
@@ -134,11 +112,11 @@ static void RunDiagnosticProbe() {
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     InitSendInputSyscall();
     EnablePerMonitorDpi();
-    EnableSubMillisecondTimer();
     if (!SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS)) {
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     }
     DisablePowerThrottling();
+    EnableSubMillisecondTimer();
 
     QueryPerformanceFrequency(&g_qpcFreq);
     g_qpcToUs = (g_qpcFreq.QuadPart > 0) ? (1000000.0 / static_cast<double>(g_qpcFreq.QuadPart)) : 0.0;
@@ -147,9 +125,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     if (g_affinityConfig.ui != 0) {
         SetThreadAffinityMask(GetCurrentThread(), g_affinityConfig.ui);
     }
-
-    QueryPerformanceFrequency(&g_qpcFreq);
-    g_qpcToUs = (g_qpcFreq.QuadPart > 0) ? (1000000.0 / static_cast<double>(g_qpcFreq.QuadPart)) : 0.0;
 
     g_baseDir = GetExeDirectory();
     RefreshMonitors();
@@ -162,45 +137,31 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         FreeConsole();
     };
 
-    const std::string_view cmd = GetCommandLineA();
-    if (cmd.find("--help") != std::string_view::npos) {
+    CliOptions cli = ParseCommandLineArgs(GetCommandLineA());
+    if (cli.show_help) {
         runConsoleCmd([] {
-            printf("osu!Point - Advanced Tablet Driver\n"
-                   "Usage:\n"
-                   "  --debug          Enable debug mode and verbose trace logs\n"
-                   "  --list-devices   Show all detected devices\n"
-                   "  --calibrate      Start calibration mode\n"
-                   "  --dump-reports   <file> Dump raw reports to binary file\n"
-#if defined(ENABLE_SELFTEST) && ENABLE_SELFTEST
-                   "  --selftest       Run self tests\n"
-#endif
-                   "  --probe          Dump HID descriptor caps and 50 raw packets\n");
+            PrintHelp();
         });
-        return 0;
+        return cli.exit_code;
     }
 
-    if (cmd.find("--debug") != std::string_view::npos) {
+    if (cli.debug) {
         g_debugMode = true;
         g_debugCliOverride = true;
         SetupDebugConsole(true);
     }
 
-    if (size_t pos = cmd.find("--dump-reports"); pos != std::string_view::npos) {
-        std::string_view sub = cmd.substr(pos + 14);
-        while (!sub.empty() && sub.front() == ' ') sub.remove_prefix(1);
-        size_t end = sub.find(' ');
-        if (!sub.empty()) {
-            g_dumpReportsFile = std::string(end == std::string_view::npos ? sub : sub.substr(0, end));
-        }
+    if (!cli.dump_reports_file.empty()) {
+        g_dumpReportsFile = cli.dump_reports_file;
     }
 
-    if (cmd.find("--calibrate") != std::string_view::npos) {
+    if (cli.calibrate) {
         g_calibrate = true;
         AttachConsoleIO();
     }
 
 #if defined(ENABLE_SELFTEST) && ENABLE_SELFTEST
-    if (cmd.find("--selftest") != std::string_view::npos) {
+    if (cli.selftest) {
         runConsoleCmd([] {
             extern void RunSelfTest();
             RunSelfTest();
@@ -209,12 +170,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     }
 #endif
 
-    if (cmd.find("--probe") != std::string_view::npos) {
+    if (cli.probe) {
         RunDiagnosticProbe();
         return 0;
     }
 
-    if (cmd.find("--list-devices") != std::string_view::npos) {
+    if (cli.list_devices) {
         runConsoleCmd([] {
             DetectAndInitTablet(true);
         });

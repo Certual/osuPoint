@@ -429,19 +429,23 @@ public:
         m_filteredVy = 0.0;
         m_velocityMag = 0.0;
         m_prevSpeed = 0.0;
+        m_lastSpeedMmS = 0.0;
+        m_lastAlpha = 1.0;
+        m_lastLeadMm = 0.0;
         m_warmupTicks = 10;
         m_lastQpc = 0;
     }
 
     void Filter(double rawX, double rawY, double dt, const FilterParams& params,
-                double extrapolation_mm, double& outX, double& outY) noexcept {
+                double extrapolation_mm, double unitsPerMmX, double unitsPerMmY,
+                double& outX, double& outY) noexcept {
         if (std::isnan(rawX) || std::isnan(rawY)) {
             outX = rawX;
             outY = rawY;
             return;
         }
 
-        if (!params.enabled || dt <= 0.0 || dt > 1.0) {
+        if ((!params.enabled && extrapolation_mm <= 0.0) || dt <= 0.0 || dt > 1.0) {
             outX = rawX;
             outY = rawY;
             m_initialized = true;
@@ -449,6 +453,10 @@ public:
             m_prevY = rawY;
             m_prevRawX = rawX;
             m_prevRawY = rawY;
+            m_lastSpeedMmS = 0.0;
+            m_lastAlpha = 1.0;
+            m_lastLeadMm = 0.0;
+            m_activeLead = false;
             m_warmupTicks = 10;
             return;
         }
@@ -468,55 +476,73 @@ public:
             m_filteredVy = 0.0;
             m_velocityMag = 0.0;
             m_prevSpeed = 0.0;
+            m_lastSpeedMmS = 0.0;
+            m_lastAlpha = 1.0;
+            m_lastLeadMm = 0.0;
+            m_activeLead = false;
             m_warmupTicks = 10;
             outX = rawX;
             outY = rawY;
             return;
         }
 
-        double safe_dt = (dt < 0.0001) ? 0.0001 : dt;
-        double dx = (rawX - m_prevRawX) / safe_dt;
-        double dy = (rawY - m_prevRawY) / safe_dt;
+        const double safe_dt = (dt < 0.0001) ? 0.0001 : dt;
+        const double invUnitsX = (unitsPerMmX > 1e-6) ? (1.0 / unitsPerMmX) : 1.0;
+        const double invUnitsY = (unitsPerMmY > 1e-6) ? (1.0 / unitsPerMmY) : 1.0;
+
+        // Velocity in physical millimeters per second
+        const double dx_mm = ((rawX - m_prevRawX) * invUnitsX) / safe_dt;
+        const double dy_mm = ((rawY - m_prevRawY) * invUnitsY) / safe_dt;
         m_prevRawX = rawX;
         m_prevRawY = rawY;
 
-        double alpha_d = ComputeAlpha(safe_dt, 10.0, 62.83185307179586);
-        m_filteredDx = (1.0 - alpha_d) * m_filteredDx + alpha_d * dx;
-        m_filteredDy = (1.0 - alpha_d) * m_filteredDy + alpha_d * dy;
-        double speed = std::sqrt(m_filteredDx * m_filteredDx + m_filteredDy * m_filteredDy);
+        const double alpha_d = ComputeAlpha(safe_dt, 10.0, 62.83185307179586);
+        m_filteredDx = (1.0 - alpha_d) * m_filteredDx + alpha_d * dx_mm;
+        m_filteredDy = (1.0 - alpha_d) * m_filteredDy + alpha_d * dy_mm;
+        const double speed_mm_s = std::sqrt(m_filteredDx * m_filteredDx + m_filteredDy * m_filteredDy);
+        m_lastSpeedMmS = speed_mm_s;
 
-        double alpha_p = 1.0;
-        if (params.anti_noise_enabled) {
-            double cutoff = params.min_cutoff * 0.8;
-            if (cutoff < 12.0) cutoff = 12.0;
-            if (cutoff > 28.0) cutoff = 28.0;
-            alpha_p = ComputeAlpha(safe_dt, cutoff, 6.283185307179586);
+        double effective_alpha = 1.0;
+        if (params.enabled) {
+            double alpha_p = 1.0;
+            if (params.anti_noise_enabled) {
+                double cutoff = params.min_cutoff * 0.8;
+                if (cutoff < 12.0) cutoff = 12.0;
+                if (cutoff > 28.0) cutoff = 28.0;
+                alpha_p = ComputeAlpha(safe_dt, cutoff, 6.283185307179586);
+            }
+
+            const double alpha_m = params.motion_filter_enabled
+                ? ComputeAlpha(safe_dt, params.motion_cutoff, 6.283185307179586)
+                : 1.0;
+
+            double motion_factor = SmoothStep(params.v_start, params.v_full, speed_mm_s);
+            if (m_warmupTicks > 0) {
+                m_warmupTicks--;
+                motion_factor = 0.0;
+            }
+
+            effective_alpha = (1.0 - motion_factor) * alpha_p + motion_factor * alpha_m;
         }
+        m_lastAlpha = effective_alpha;
 
-        double alpha_m = params.motion_filter_enabled
-            ? ComputeAlpha(safe_dt, params.motion_cutoff, 6.283185307179586)
-            : 1.0;
-
-        double motion_factor = SmoothStep(params.v_start, params.v_full, speed);
-        if (m_warmupTicks > 0) {
-            m_warmupTicks--;
-            motion_factor = 0.0;
-        }
-
-        double effective_alpha = (1.0 - motion_factor) * alpha_p + motion_factor * alpha_m;
-        double x_filt = (1.0 - effective_alpha) * m_prevX + effective_alpha * rawX;
-        double y_filt = (1.0 - effective_alpha) * m_prevY + effective_alpha * rawY;
+        const double x_filt = (1.0 - effective_alpha) * m_prevX + effective_alpha * rawX;
+        const double y_filt = (1.0 - effective_alpha) * m_prevY + effective_alpha * rawY;
         m_prevX = x_filt;
         m_prevY = y_filt;
 
-        if (extrapolation_mm > 0.0 && speed > 1e-4) {
-            double lead_factor = extrapolation_mm / speed;
-            outX = x_filt + m_filteredDx * lead_factor;
-            outY = y_filt + m_filteredDy * lead_factor;
-            m_activeLead = true;
+        if (extrapolation_mm > 0.0 && speed_mm_s > 2.0) {
+            const double lead_gain = SmoothStep(5.0, 45.0, speed_mm_s);
+            const double lead_mm = extrapolation_mm * lead_gain;
+            const double invSpeed = 1.0 / speed_mm_s;
+            outX = x_filt + (m_filteredDx * invSpeed) * lead_mm * unitsPerMmX;
+            outY = y_filt + (m_filteredDy * invSpeed) * lead_mm * unitsPerMmY;
+            m_lastLeadMm = lead_mm;
+            m_activeLead = (lead_mm > 0.001);
         } else {
             outX = x_filt;
             outY = y_filt;
+            m_lastLeadMm = 0.0;
             m_activeLead = false;
         }
     }
@@ -525,8 +551,13 @@ public:
         return m_activeLead;
     }
 
+    [[nodiscard]] double LastSpeedMmS() const noexcept { return m_lastSpeedMmS; }
+    [[nodiscard]] double LastAlpha() const noexcept { return m_lastAlpha; }
+    [[nodiscard]] double LastLeadMm() const noexcept { return m_lastLeadMm; }
+
     void Update(double inX, double inY, uint64_t nowQpc, uint64_t qpcFreq,
                 const FilterParams& params, double extrapolation_mm,
+                double unitsPerMmX, double unitsPerMmY,
                 double& outX, double& outY) noexcept {
         double dt_sec = 0.0;
         if (qpcFreq > 0 && m_lastQpc > 0 && nowQpc > m_lastQpc) {
@@ -535,7 +566,13 @@ public:
         if (!m_initialized || dt_sec >= 0.0001 || m_lastQpc == 0 || nowQpc < m_lastQpc) {
             m_lastQpc = nowQpc;
         }
-        Filter(inX, inY, dt_sec, params, extrapolation_mm, outX, outY);
+        Filter(inX, inY, dt_sec, params, extrapolation_mm, unitsPerMmX, unitsPerMmY, outX, outY);
+    }
+
+    void Update(double inX, double inY, uint64_t nowQpc, uint64_t qpcFreq,
+                const FilterParams& params, double extrapolation_mm,
+                double& outX, double& outY) noexcept {
+        Update(inX, inY, nowQpc, qpcFreq, params, extrapolation_mm, 1.0, 1.0, outX, outY);
     }
 
 private:
@@ -553,6 +590,9 @@ private:
     double m_filteredVy = 0.0;
     double m_velocityMag = 0.0;
     double m_prevSpeed = 0.0;
+    double m_lastSpeedMmS = 0.0;
+    double m_lastAlpha = 1.0;
+    double m_lastLeadMm = 0.0;
     int    m_warmupTicks = 10;
     bool   m_activeLead = false;
     uint64_t m_lastQpc = 0;
@@ -787,6 +827,20 @@ extern alignas(64) std::atomic<DWORD>    g_lastReadError;
 extern alignas(64) std::atomic<uint32_t> g_lastReportBytes;
 extern alignas(64) std::atomic<int>      g_numActiveEndpoints;
 extern alignas(64) std::atomic<uint64_t> g_epCount[4];
+extern alignas(64) std::atomic<uint64_t> g_sendInputsSent;
+extern alignas(64) std::atomic<uint64_t> g_reportsCoalesced;
+extern alignas(64) std::atomic<uint64_t> g_reportsClipped;
+extern alignas(64) std::atomic<uint64_t> g_ringOverflows;
+extern alignas(64) std::atomic<uint32_t> g_ringMaxDepth;
+extern alignas(64) std::atomic<uint64_t> g_spinWakeHits;
+extern alignas(64) std::atomic<uint64_t> g_waitWakeTotal;
+extern alignas(64) std::atomic<uint32_t> g_intvMinUs;
+extern alignas(64) std::atomic<uint32_t> g_intvMaxUs;
+extern alignas(64) std::atomic<uint32_t> g_diagSpeedMmS10;
+extern alignas(64) std::atomic<uint32_t> g_diagAlpha1000;
+extern alignas(64) std::atomic<uint32_t> g_diagLeadMm100;
+
+void ResetDebugTelemetry() noexcept;
 
 // --- Device Handles & Notifications ---
 extern std::atomic<HANDLE> g_hDevice;

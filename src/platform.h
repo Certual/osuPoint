@@ -87,18 +87,37 @@ struct ConsoleTelemetry {
     size_t historyCount = 0;
 
     double hz = 0.0;
+    double sendHz = 0.0;
     int ep = 0;
     uint64_t okCount = 0;
     uint64_t rejCount = 0;
+    uint64_t sendCount = 0;
+    uint64_t coalescedCount = 0;
+    uint64_t clippedCount = 0;
+    uint64_t ringOverflowCount = 0;
+    uint32_t ringMaxDepth = 0;
+    uint32_t reconnectCount = 0;
     double dedupPct = 0.0;
     bool extrapEnabled = false;
     double extrapTau = 0.0;
+    double extrapLeadMm = 0.0;
+    double penSpeedMmS = 0.0;
+    double filterAlpha = 1.0;
+    int spinPercent = 0;
+    int filterPercent = 0;
+    int motionFilterPercent = 0;
+    double spinHitPct = 0.0;
     uint32_t lat_p50 = 0;
     uint32_t lat_p99 = 0;
     uint32_t lat_max = 0;
     uint32_t jit = 0;
+    uint32_t intvMinUs = 0;
+    uint32_t intvAvgUs = 0;
+    uint32_t intvMaxUs = 0;
     DWORD lastErr = 0;
     int connCount = 0;
+    bool sharedMode = false;
+    uint64_t epCounts[4]{};
 };
 
 void SetupDebugConsole(bool enable = true) noexcept;

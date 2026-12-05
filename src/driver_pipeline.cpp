@@ -25,6 +25,40 @@ alignas(64) std::atomic<DWORD>    g_lastReadError{ 0 };
 alignas(64) std::atomic<uint32_t> g_lastReportBytes{ 0 };
 alignas(64) std::atomic<int>      g_numActiveEndpoints{ 0 };
 alignas(64) std::atomic<uint64_t> g_epCount[4]{ 0 };
+alignas(64) std::atomic<uint64_t> g_sendInputsSent{ 0 };
+alignas(64) std::atomic<uint64_t> g_reportsCoalesced{ 0 };
+alignas(64) std::atomic<uint64_t> g_reportsClipped{ 0 };
+alignas(64) std::atomic<uint64_t> g_ringOverflows{ 0 };
+alignas(64) std::atomic<uint32_t> g_ringMaxDepth{ 0 };
+alignas(64) std::atomic<uint64_t> g_spinWakeHits{ 0 };
+alignas(64) std::atomic<uint64_t> g_waitWakeTotal{ 0 };
+alignas(64) std::atomic<uint32_t> g_intvMinUs{ 0 };
+alignas(64) std::atomic<uint32_t> g_intvMaxUs{ 0 };
+alignas(64) std::atomic<uint32_t> g_diagSpeedMmS10{ 0 };
+alignas(64) std::atomic<uint32_t> g_diagAlpha1000{ 1000 };
+alignas(64) std::atomic<uint32_t> g_diagLeadMm100{ 0 };
+
+void ResetDebugTelemetry() noexcept {
+    g_wacomStats.accepted.store(0, std::memory_order_relaxed);
+    g_wacomStats.rejected.store(0, std::memory_order_relaxed);
+    g_wacomStats.glitches.store(0, std::memory_order_relaxed);
+    g_reportsReceived.store(0, std::memory_order_relaxed);
+    g_rawReportsReceived.store(0, std::memory_order_relaxed);
+    g_reportsDeduped.store(0, std::memory_order_relaxed);
+    g_sendInputsSent.store(0, std::memory_order_relaxed);
+    g_reportsCoalesced.store(0, std::memory_order_relaxed);
+    g_reportsClipped.store(0, std::memory_order_relaxed);
+    g_ringOverflows.store(0, std::memory_order_relaxed);
+    g_ringMaxDepth.store(0, std::memory_order_relaxed);
+    g_spinWakeHits.store(0, std::memory_order_relaxed);
+    g_waitWakeTotal.store(0, std::memory_order_relaxed);
+    g_intvMinUs.store(0, std::memory_order_relaxed);
+    g_intvMaxUs.store(0, std::memory_order_relaxed);
+    g_diagSpeedMmS10.store(0, std::memory_order_relaxed);
+    g_diagAlpha1000.store(1000, std::memory_order_relaxed);
+    g_diagLeadMm100.store(0, std::memory_order_relaxed);
+    for (int i = 0; i < 4; ++i) g_epCount[i].store(0, std::memory_order_relaxed);
+}
 
 std::atomic<HANDLE> g_hDevice{ INVALID_HANDLE_VALUE };
 std::atomic<bool> g_sharedModeFallback{ false };
@@ -711,7 +745,7 @@ void ReaderThread(std::stop_token stoken) {
                 }
 
                 slots[opened].hDevice = hDev;
-                HidD_SetNumInputBuffers(hDev, 8);
+                HidD_SetNumInputBuffers(hDev, 16);
                 slots[opened].path = devPaths[i];
                 slots[opened].inputReportLen = g_spec.report_len;
                 slots[opened].outputReportLen = 0;
@@ -872,15 +906,20 @@ void ReaderThread(std::stop_token stoken) {
 
                     if (transferred > 0) {
                         uint32_t reportBytes = (std::min)(transferred, static_cast<DWORD>(48));
-                        g_packetRing.TryPush(slots[i].io[b].buf, reportBytes, static_cast<uint32_t>(i), static_cast<uint64_t>(qpc.QuadPart));
+                        bool pushed = g_packetRing.TryPush(slots[i].io[b].buf, reportBytes, static_cast<uint32_t>(i), static_cast<uint64_t>(qpc.QuadPart));
+                        if (!pushed && g_debugMode) [[unlikely]] {
+                            g_ringOverflows.fetch_add(1, std::memory_order_relaxed);
+                        }
                         if (!pushedAny) {
                             pushedAny = true;
                             NotifyDispatcher();
                         }
                         rawReportsCount++;
-                        g_rawReportsReceived.store(rawReportsCount, std::memory_order_relaxed);
-                        if (g_debugMode && i >= 0 && i < 4) {
-                            g_epCount[i].fetch_add(1, std::memory_order_relaxed);
+                        if (g_debugMode) [[unlikely]] {
+                            g_rawReportsReceived.store(rawReportsCount, std::memory_order_relaxed);
+                            if (i >= 0 && i < 4) {
+                                g_epCount[i].fetch_add(1, std::memory_order_relaxed);
+                            }
                             if (reportBytes >= 4) {
                                 uint32_t b4 = 0;
                                 std::memcpy(&b4, slots[i].io[b].buf, sizeof(b4));
@@ -906,26 +945,6 @@ void ReaderThread(std::stop_token stoken) {
 
         if (pushedAny) {
             NotifyDispatcher();
-        } else if (numSlots > 0 && rawReportsCount > 0 && !stoken.stop_requested()) {
-            const uint32_t curCfgSeq = g_cfgStore.GetSequence();
-            if (curCfgSeq != localReaderCfgSeq) [[unlikely]] {
-                TransformConfig curCfg = g_cfgStore.Load(&localReaderCfgSeq);
-                cachedSpinPercent = curCfg.spin_percent;
-            }
-            if (cachedSpinPercent > 0) {
-                for (int pauseIter = 0; pauseIter < 64 && !stoken.stop_requested(); ++pauseIter) {
-                    _mm_pause();
-                    bool anyReady = false;
-                    for (int i = 0; i < numSlots; ++i) {
-                        int b = slots[i].nextToRead;
-                        if (slots[i].io[b].isPending && HasOverlappedIoCompleted(&slots[i].io[b].ov)) {
-                            anyReady = true;
-                            break;
-                        }
-                    }
-                    if (anyReady) break;
-                }
-            }
         }
 
         if (numSlots > 0 && !pushedAny && !stoken.stop_requested()) {
@@ -985,6 +1004,9 @@ void InputDispatchThread(std::stop_token stoken) {
     int inProximityFrames = 0;
     uint32_t localSeq = 0xFFFFFFFF;
     TransformConfig localCfg{};
+    FilterParams cachedFp{};
+    double cachedUnitsPerMmX = 1.0;
+    double cachedUnitsPerMmY = 1.0;
     RuntimeTabletSpec localSpec = g_specStore.Load();
     uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
@@ -1095,35 +1117,75 @@ void InputDispatchThread(std::stop_token stoken) {
         RawPacket* pPkt = g_packetRing.Peek();
 
         if (!pPkt) {
-            if (localLastReportQpc > 0) {
+            if (localLastReportQpc > 0 && g_qpcToUs > 0.0) {
                 const int spinPct = localCfg.spin_percent;
                 if (spinPct <= 0) {
-                    for (uint32_t spin = 0; spin < 64u && !stoken.stop_requested(); ++spin) {
+                    for (uint32_t spin = 0; spin < 8u && !stoken.stop_requested(); ++spin) {
                         _mm_pause();
                         pPkt = g_packetRing.Peek();
                         if (pPkt) break;
                     }
-                } else if (g_qpcToUs > 0.0) {
+                } else {
                     const uint64_t baseIntvUs = (localMeasuredIntervalQpc > 0)
                         ? std::clamp(static_cast<uint64_t>(localMeasuredIntervalQpc * g_qpcToUs), 500ULL, 8500ULL)
                         : 4000ULL;
-                    const uint64_t spinWindowUs = ((baseIntvUs + 400ULL) * static_cast<uint64_t>(spinPct)) / 100ULL;
+                    const uint64_t preSpinUs = (std::min)(baseIntvUs, static_cast<uint64_t>(spinPct) * 6ULL);
+                    const uint64_t graceUs = 250ULL;
 
-                    LARGE_INTEGER qSpinStart;
-                    QueryPerformanceCounter(&qSpinStart);
-                    const uint64_t spinStartQpc = static_cast<uint64_t>(qSpinStart.QuadPart);
-                    for (uint32_t spin = 0; !stoken.stop_requested(); ++spin) {
-                        _mm_pause();
-                        _mm_pause();
-                        _mm_pause();
-                        _mm_pause();
-                        pPkt = g_packetRing.Peek();
-                        if (pPkt) break;
-                        if ((spin & 31u) == 31u) {
-                            LARGE_INTEGER qCur;
-                            QueryPerformanceCounter(&qCur);
-                            if (static_cast<uint64_t>((qCur.QuadPart - spinStartQpc) * g_qpcToUs) >= spinWindowUs) {
-                                break;
+                    LARGE_INTEGER qNow;
+                    QueryPerformanceCounter(&qNow);
+                    const uint64_t nowQpc = static_cast<uint64_t>(qNow.QuadPart);
+                    const uint64_t elapsedUs = (nowQpc > localLastReportQpc)
+                        ? static_cast<uint64_t>((nowQpc - localLastReportQpc) * g_qpcToUs)
+                        : 0ULL;
+
+                    if (elapsedUs <= baseIntvUs + graceUs) {
+                        const uint64_t spinStartUs = (baseIntvUs > preSpinUs) ? (baseIntvUs - preSpinUs) : 0ULL;
+                        if (elapsedUs + 1200ULL < spinStartUs) {
+                            // Sleep cheaply while far from expected USB frame arrival; WakeByAddressSingle still wakes on early packets
+                            uint32_t waitVal = 1;
+                            g_dispatcherWaitFlag.store(1, std::memory_order_seq_cst);
+                            pPkt = g_packetRing.Peek();
+                            if (pPkt) {
+                                g_dispatcherWaitFlag.store(0, std::memory_order_relaxed);
+                            } else {
+                                if (g_debugMode) [[unlikely]] g_waitWakeTotal.fetch_add(1, std::memory_order_relaxed);
+                                WaitOnAddress(&g_dispatcherWaitFlag, &waitVal, sizeof(waitVal), 1);
+                                g_dispatcherWaitFlag.store(0, std::memory_order_relaxed);
+                                pPkt = g_packetRing.Peek();
+                                if (pPkt) {
+                                    continue;
+                                }
+                                QueryPerformanceCounter(&qNow);
+                            }
+                        }
+
+                        const uint64_t curElapsedUs = (static_cast<uint64_t>(qNow.QuadPart) > localLastReportQpc)
+                            ? static_cast<uint64_t>((static_cast<uint64_t>(qNow.QuadPart) - localLastReportQpc) * g_qpcToUs)
+                            : 0ULL;
+
+                        if (!pPkt && curElapsedUs >= spinStartUs && curElapsedUs <= baseIntvUs + graceUs) {
+                            const uint64_t spinEndQpc = localLastReportQpc + static_cast<uint64_t>((baseIntvUs + graceUs) / g_qpcToUs);
+                            for (uint32_t spin = 0; !stoken.stop_requested(); ++spin) {
+                                _mm_pause();
+                                _mm_pause();
+                                _mm_pause();
+                                _mm_pause();
+                                pPkt = g_packetRing.Peek();
+                                if (pPkt) {
+                                    if (g_debugMode) [[unlikely]] {
+                                        g_spinWakeHits.fetch_add(1, std::memory_order_relaxed);
+                                        g_waitWakeTotal.fetch_add(1, std::memory_order_relaxed);
+                                    }
+                                    break;
+                                }
+                                if ((spin & 63u) == 63u) {
+                                    LARGE_INTEGER qCur;
+                                    QueryPerformanceCounter(&qCur);
+                                    if (static_cast<uint64_t>(qCur.QuadPart) >= spinEndQpc) {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1140,6 +1202,7 @@ void InputDispatchThread(std::stop_token stoken) {
                 if (pPkt) {
                     g_dispatcherWaitFlag.store(0, std::memory_order_relaxed);
                 } else {
+                    if (g_debugMode) [[unlikely]] g_waitWakeTotal.fetch_add(1, std::memory_order_relaxed);
                     DWORD waitTimeout = (localLastReportQpc > 0) ? 5 : 500;
                     WaitOnAddress(&g_dispatcherWaitFlag, &waitVal, sizeof(waitVal), waitTimeout);
                     g_dispatcherWaitFlag.store(0, std::memory_order_relaxed);
@@ -1150,6 +1213,12 @@ void InputDispatchThread(std::stop_token stoken) {
 
         if (!pPkt || stoken.stop_requested()) {
             continue;
+        }
+
+        if (g_debugMode) [[unlikely]] {
+            uint32_t depth = static_cast<uint32_t>(g_packetRing.Available());
+            uint32_t prevMax = g_ringMaxDepth.load(std::memory_order_relaxed);
+            while (depth > prevMax && !g_ringMaxDepth.compare_exchange_weak(prevMax, depth, std::memory_order_relaxed)) {}
         }
 
         if (pPkt->endpointIdx == static_cast<uint32_t>(-1)) {
@@ -1257,6 +1326,12 @@ void InputDispatchThread(std::stop_token stoken) {
             vknc = _mm_load_pd(localCfg.knc);
             vvscale = _mm_load_pd(localCfg.vscale);
             vvshift = _mm_load_pd(localCfg.vshift);
+            cachedFp.user_cutoff = g_mf_cutoff;
+            cachedFp.user_v_start = g_mf_v_start;
+            cachedFp.user_v_full = g_mf_v_full;
+            ComputeFilterParams(localCfg.filter_percent, localCfg.motion_filter_percent, cachedFp);
+            cachedUnitsPerMmX = (localCfg.width_mm > 0.01) ? (localCfg.vscale[0] / localCfg.width_mm) : 1.0;
+            cachedUnitsPerMmY = (localCfg.height_mm > 0.01) ? (localCfg.vscale[1] / localCfg.height_mm) : 1.0;
         }
 
         int32_t rx = out_sample.raw_x, ry = out_sample.raw_y;
@@ -1292,6 +1367,11 @@ void InputDispatchThread(std::stop_token stoken) {
                     uint64_t intvUs = static_cast<uint64_t>(intv * g_qpcToUs);
                     if (intvUs >= 200 && intvUs <= 20000) {
                         g_jitterStats.RecordInterval(intvUs);
+                        uint32_t u32 = static_cast<uint32_t>(intvUs);
+                        uint32_t curMin = g_intvMinUs.load(std::memory_order_relaxed);
+                        if (curMin == 0 || u32 < curMin) g_intvMinUs.store(u32, std::memory_order_relaxed);
+                        uint32_t curMax = g_intvMaxUs.load(std::memory_order_relaxed);
+                        if (u32 > curMax) g_intvMaxUs.store(u32, std::memory_order_relaxed);
                     }
                 }
             }
@@ -1376,19 +1456,14 @@ void InputDispatchThread(std::stop_token stoken) {
                         break;
                     }
                 }
-                if (localCfg.extrapolation || localCfg.filter_percent > 0 || localCfg.motion_filter_percent > 0 || localCfg.extrapolation_mm > 0.0) {
+                if (cachedFp.enabled || localCfg.extrapolation_mm > 0.0) {
                     const __m128d vfxSkip = _mm_set1_pd(static_cast<double>(out_sample.raw_x));
                     const __m128d vfySkip = _mm_set1_pd(static_cast<double>(out_sample.raw_y));
                     const __m128d voutSkip = FmaddPd(vfxSkip, vmx, FmaddPd(vfySkip, vmy, vmc));
                     const double skipX = _mm_cvtsd_f64(voutSkip);
                     const double skipY = _mm_cvtsd_f64(_mm_unpackhi_pd(voutSkip, voutSkip));
                     double dummyX = 0.0, dummyY = 0.0;
-                    FilterParams extraSkip;
-                    extraSkip.user_cutoff = g_mf_cutoff;
-                    extraSkip.user_v_start = g_mf_v_start;
-                    extraSkip.user_v_full = g_mf_v_full;
-                    ComputeFilterParams(localCfg.filter_percent, localCfg.motion_filter_percent, extraSkip);
-                    extrapolator.Update(skipX, skipY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), extraSkip, localCfg.extrapolation_mm, dummyX, dummyY);
+                    extrapolator.Update(skipX, skipY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), cachedFp, localCfg.extrapolation_mm, cachedUnitsPerMmX, cachedUnitsPerMmY, dummyX, dummyY);
                 }
                 if (nextPkt->qpc > curNowQpc) {
                     uint64_t intv = nextPkt->qpc - curNowQpc;
@@ -1398,7 +1473,10 @@ void InputDispatchThread(std::stop_token stoken) {
                     }
                     localLastReportQpc = nextPkt->qpc;
                 }
-                if (g_debugMode) g_reportsDeduped.fetch_add(1, std::memory_order_relaxed);
+                if (g_debugMode) [[unlikely]] {
+                    g_reportsDeduped.fetch_add(1, std::memory_order_relaxed);
+                    g_reportsCoalesced.fetch_add(1, std::memory_order_relaxed);
+                }
                 out_sample = nextSample;
                 rx = out_sample.raw_x;
                 ry = out_sample.raw_y;
@@ -1432,20 +1510,27 @@ void InputDispatchThread(std::stop_token stoken) {
         const bool isClipped = (localCfg.clip_area && isOutside);
         if (isClipped) [[unlikely]] {
             extrapolator.Reset();
-        } else if (localCfg.filter_percent > 0 || localCfg.motion_filter_percent > 0 || localCfg.extrapolation_mm > 0.0 || localCfg.extrapolation) {
+            if (g_debugMode) [[unlikely]] {
+                g_reportsClipped.fetch_add(1, std::memory_order_relaxed);
+            }
+        } else if (cachedFp.enabled || localCfg.extrapolation_mm > 0.0) {
             const double rawOutX = _mm_cvtsd_f64(vout);
             const double rawOutY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
             double extrapX = rawOutX;
             double extrapY = rawOutY;
-            FilterParams fp;
-            fp.user_cutoff = g_mf_cutoff;
-            fp.user_v_start = g_mf_v_start;
-            fp.user_v_full = g_mf_v_full;
-            ComputeFilterParams(localCfg.filter_percent, localCfg.motion_filter_percent, fp);
-            extrapolator.Update(rawOutX, rawOutY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), fp, localCfg.extrapolation_mm, extrapX, extrapY);
+            extrapolator.Update(rawOutX, rawOutY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), cachedFp, localCfg.extrapolation_mm, cachedUnitsPerMmX, cachedUnitsPerMmY, extrapX, extrapY);
             vout = _mm_set_pd(extrapY, extrapX);
+            if (g_debugMode) [[unlikely]] {
+                g_diagSpeedMmS10.store(static_cast<uint32_t>(extrapolator.LastSpeedMmS() * 10.0), std::memory_order_relaxed);
+                g_diagAlpha1000.store(static_cast<uint32_t>(extrapolator.LastAlpha() * 1000.0), std::memory_order_relaxed);
+                g_diagLeadMm100.store(static_cast<uint32_t>(extrapolator.LastLeadMm() * 100.0), std::memory_order_relaxed);
+            }
         } else {
             extrapolator.Reset();
+            if (g_debugMode) [[unlikely]] {
+                g_diagAlpha1000.store(1000, std::memory_order_relaxed);
+                g_diagLeadMm100.store(0, std::memory_order_relaxed);
+            }
         }
 
         vout = _mm_min_pd(_mm_max_pd(vout, vZero), vMaxVal);
@@ -1541,6 +1626,7 @@ void InputDispatchThread(std::stop_token stoken) {
                 lastErrTime = nowTick;
             }
         } else if (g_debugMode) [[unlikely]] {
+            g_sendInputsSent.fetch_add(1, std::memory_order_relaxed);
             LARGE_INTEGER postInput;
             QueryPerformanceCounter(&postInput);
             uint64_t endQpc = static_cast<uint64_t>(postInput.QuadPart);

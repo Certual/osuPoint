@@ -380,17 +380,14 @@ bool IsWindowsAppsLightTheme() noexcept {
 }
 
 void UpdateSystemAccentPalette() noexcept {
-    if (_stricmp(g_activePalette.c_str(), "light") == 0 || _stricmp(g_activePalette.c_str(), "white") == 0) {
+    if (_stricmp(g_themeBase.c_str(), "light") == 0) {
         g_isLightTheme = true;
     }
-    else if (_stricmp(g_activePalette.c_str(), "dark") == 0) {
+    else if (_stricmp(g_themeBase.c_str(), "dark") == 0) {
         g_isLightTheme = false;
-    }
-    else if (_stricmp(g_activePalette.c_str(), "system") == 0 || g_activePalette.empty()) {
-        g_isLightTheme = IsWindowsAppsLightTheme();
     }
     else {
-        g_isLightTheme = false;
+        g_isLightTheme = IsWindowsAppsLightTheme();
     }
 
     if (g_isLightTheme) {
@@ -424,15 +421,18 @@ void UpdateSystemAccentPalette() noexcept {
 
     COLORREF chosenColor = 0;
     bool foundCustom = false;
-    if (!g_activePalette.empty() && 
-        g_activePalette != "system" && 
-        g_activePalette != "light" && 
-        g_activePalette != "dark" &&
-        g_activePalette != "white") {
+    if (!g_activePalette.empty() &&
+        _stricmp(g_activePalette.c_str(), "system") != 0 &&
+        _stricmp(g_activePalette.c_str(), "light") != 0 &&
+        _stricmp(g_activePalette.c_str(), "dark") != 0 &&
+        _stricmp(g_activePalette.c_str(), "white") != 0) {
         for (size_t i = 0; i < g_numPalettes; ++i) {
             if (_stricmp(g_availablePalettes[i].id, g_activePalette.c_str()) == 0 ||
                 _stricmp(g_availablePalettes[i].name, g_activePalette.c_str()) == 0) {
                 chosenColor = g_availablePalettes[i].color;
+                if (_stricmp(g_availablePalettes[i].id, "mono") == 0 && g_isLightTheme) {
+                    chosenColor = RGB(40, 40, 48);
+                }
                 foundCustom = true;
                 break;
             }
@@ -704,21 +704,47 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 7, maxCols, line);
 
-        snprintf(line, sizeof(line), "Pipeline: Rate: %.0f Hz (EP%d) | Packets: %.1fk ok | %llu rej | %.0f%% dedup",
-            t.hz, t.ep, t.okCount / 1000.0, static_cast<unsigned long long>(t.rejCount), t.dedupPct);
+        snprintf(line, sizeof(line), "Pipeline: In=%.0fHz Out=%.0fHz (EP%d %s) | ok=%.1fk send=%.1fk coal=%llu clip=%llu rej=%llu",
+            t.hz, t.sendHz, t.ep, t.sharedMode ? "SHARED" : "EXCL",
+            t.okCount / 1000.0, t.sendCount / 1000.0,
+            static_cast<unsigned long long>(t.coalescedCount),
+            static_cast<unsigned long long>(t.clippedCount),
+            static_cast<unsigned long long>(t.rejCount));
         if (CountVisibleColumns(line) > maxCols) {
-            snprintf(line, sizeof(line), "Pipeline: %.0fHz(EP%d) | ok:%.1fk | rej:%llu | dedup:%.0f%%",
-                t.hz, t.ep, t.okCount / 1000.0, static_cast<unsigned long long>(t.rejCount), t.dedupPct);
+            snprintf(line, sizeof(line), "Pipeline: %.0f->%.0fHz(EP%d,%s) ok:%.1fk coal:%llu rej:%llu",
+                t.hz, t.sendHz, t.ep, t.sharedMode ? "SHR" : "EXC",
+                t.okCount / 1000.0, static_cast<unsigned long long>(t.coalescedCount),
+                static_cast<unsigned long long>(t.rejCount));
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 8, maxCols, line);
 
-        snprintf(line, sizeof(line), "Timing:   lat p50=%uus p99=%uus max=%uus | jit: \xC2\xB1%uus | Last Err: %lu | Conn: %d",
-            t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.lastErr, t.connCount);
+        snprintf(line, sizeof(line), "Timing:   lat p50=%uus p99=%uus max=%uus | jit: \xC2\xB1%uus | intv=%u/%u/%uus | Err:%lu",
+            t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.intvMinUs, t.intvAvgUs, t.intvMaxUs, t.lastErr);
         if (CountVisibleColumns(line) > maxCols) {
-            snprintf(line, sizeof(line), "Timing:   lat %u/%u/%uus | jit:\xC2\xB1%uus | Err:%lu | Conn:%d",
-                t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.lastErr, t.connCount);
+            snprintf(line, sizeof(line), "Timing:   lat %u/%u/%uus | jit:\xC2\xB1%uus | dt:%u/%u/%uus | E:%lu",
+                t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.intvMinUs, t.intvAvgUs, t.intvMaxUs, t.lastErr);
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, line);
+
+        snprintf(line, sizeof(line), "Filters:  Speed=%5.1fmm/s | AN=%d%% MF=%d%% (a=%.2f) | Lead=%.2fmm | Dedup=%.0f%%",
+            t.penSpeedMmS, t.filterPercent, t.motionFilterPercent, t.filterAlpha, t.extrapLeadMm, t.dedupPct);
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Filters:  %.1fmm/s AN:%d%% MF:%d%% a:%.2f Lead:%.2fmm Dedup:%.0f%%",
+                t.penSpeedMmS, t.filterPercent, t.motionFilterPercent, t.filterAlpha, t.extrapLeadMm, t.dedupPct);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 10, maxCols, line);
+
+        snprintf(line, sizeof(line), "Runtime:  Spin=%d%% (hit %.0f%%) | RingMax=%u/64 Drop=%llu | Reconn=%u | EP=[%llu,%llu,%llu,%llu]",
+            t.spinPercent, t.spinHitPct, t.ringMaxDepth,
+            static_cast<unsigned long long>(t.ringOverflowCount), t.reconnectCount,
+            static_cast<unsigned long long>(t.epCounts[0]), static_cast<unsigned long long>(t.epCounts[1]),
+            static_cast<unsigned long long>(t.epCounts[2]), static_cast<unsigned long long>(t.epCounts[3]));
+        if (CountVisibleColumns(line) > maxCols) {
+            snprintf(line, sizeof(line), "Runtime:  Spin:%d%%(%.0f%%) Ring:%u/64 Drop:%llu Rec:%u Conn:%d",
+                t.spinPercent, t.spinHitPct, t.ringMaxDepth,
+                static_cast<unsigned long long>(t.ringOverflowCount), t.reconnectCount, t.connCount);
+        }
+        len = AppendClippedRow(buf, sizeof(buf), len, 11, maxCols, line);
     } else {
         len = AppendClippedRow(buf, sizeof(buf), len, 1, maxCols, "\x1b[1;33mosu!Point Telemetry & Diagnostics - WAITING\x1b[0m");
         len = AppendClippedRow(buf, sizeof(buf), len, 2, maxCols, "Device:   [Waiting for tablet connection...]");
@@ -734,21 +760,23 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
         len = AppendClippedRow(buf, sizeof(buf), len, 5, maxCols, "Live Pen: [Pen not in range]");
         len = AppendClippedRow(buf, sizeof(buf), len, 6, maxCols, "Pen State:Pressure: 0 | Tip: UP | Barrel: UP");
         len = AppendClippedRow(buf, sizeof(buf), len, 7, maxCols, "Trajectory: -");
-        len = AppendClippedRow(buf, sizeof(buf), len, 8, maxCols, "Pipeline: Rate: 0 Hz | ok: 0 | rej: 0");
-        len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, "Timing:   lat: - | jit: -");
+        len = AppendClippedRow(buf, sizeof(buf), len, 8, maxCols, "Pipeline: In=0Hz Out=0Hz | ok=0 send=0 rej=0");
+        len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, "Timing:   lat: - | jit: - | intv: -");
+        len = AppendClippedRow(buf, sizeof(buf), len, 10, maxCols, "Filters:  Speed: 0.0mm/s | Alpha: 1.00 | Lead: 0.00mm");
+        len = AppendClippedRow(buf, sizeof(buf), len, 11, maxCols, "Runtime:  Spin: - | RingMax: 0/64 | Drop: 0");
     }
 
     const int sepLen = (std::min)(maxCols, 120);
     char sepLine[128];
     std::memset(sepLine, '-', static_cast<size_t>(sepLen));
     sepLine[sepLen] = '\0';
-    len = AppendClippedRow(buf, sizeof(buf), len, 10, maxCols, sepLine);
+    len = AppendClippedRow(buf, sizeof(buf), len, 12, maxCols, sepLine);
 
-    len = AppendClippedRow(buf, sizeof(buf), len, 11, maxCols, "System events and diagnostics log (Scroll area below):");
+    len = AppendClippedRow(buf, sizeof(buf), len, 13, maxCols, "System events and diagnostics log (Scroll area below):");
 
     std::memset(sepLine, '=', static_cast<size_t>(sepLen));
     sepLine[sepLen] = '\0';
-    len = AppendClippedRow(buf, sizeof(buf), len, 12, maxCols, sepLine);
+    len = AppendClippedRow(buf, sizeof(buf), len, 14, maxCols, sepLine);
 
     if (static_cast<size_t>(len) + 4 < sizeof(buf)) {
         len += snprintf(buf + len, sizeof(buf) - static_cast<size_t>(len), "\x1b[u");
@@ -766,7 +794,7 @@ void InitPinnedConsoleHeader() noexcept {
     if (!hOut || hOut == INVALID_HANDLE_VALUE) return;
 
     ConsoleLock();
-    printf("\x1b[2J\x1b[13;r\x1b[13;1H");
+    printf("\x1b[2J\x1b[15;r\x1b[15;1H");
     fflush(stdout);
     ConsoleUnlock();
 

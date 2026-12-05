@@ -457,6 +457,7 @@ void LoadConfig() {
     bool has_extrap_mm = false;
     bool has_old_extrap = false;
     int old_extrap_val = 0;
+    bool has_theme_base = false;
 
     auto flushSection = [&]() {
         if (currentSection == "preset" && !currentPreset.name.empty()) {
@@ -598,7 +599,10 @@ void LoadConfig() {
             }
             else if (key == "theme" || key == "theme_base" || key == "base_theme") {
                 std::string tb = ToLower(Trim(valStr));
-                if (tb == "dark" || tb == "light" || tb == "system") g_themeBase = tb;
+                if (tb == "dark" || tb == "light" || tb == "system") {
+                    g_themeBase = tb;
+                    has_theme_base = true;
+                }
             }
             else if (key == "palette") { g_activePalette = valStr; }
             else if (key == "bg_image" || key == "background" || key == "wallpaper") { g_bgImagePath = valStr; }
@@ -668,6 +672,14 @@ void LoadConfig() {
     }
     g_uiStyle = std::clamp(g_uiStyle, 0, 1);
     g_bgBlurType = std::clamp(g_bgBlurType, 0, 3);
+    g_spinPercent = std::clamp(g_spinPercent, 0, 100);
+
+    if (_stricmp(g_activePalette.c_str(), "light") == 0 || _stricmp(g_activePalette.c_str(), "dark") == 0) {
+        if (!has_theme_base) {
+            g_themeBase = ToLower(g_activePalette);
+        }
+        g_activePalette = "system";
+    }
 
     g_target_monitor_idx = mon;
 
@@ -704,10 +716,26 @@ void LoadConfig() {
         UpdateSystemAccentPalette();
         RefreshPaletteCombo();
         RefreshPresetCombo();
+        if (hCboBaseTheme) {
+            int baseSel = (_stricmp(g_themeBase.c_str(), "light") == 0 ? 2 : (_stricmp(g_themeBase.c_str(), "dark") == 0 ? 1 : 0));
+            SendMessage(hCboBaseTheme, CB_SETCURSEL, baseSel, 0);
+        }
+        if (hCboStyle) SendMessage(hCboStyle, CB_SETCURSEL, g_uiStyle, 0);
+        if (hCboBlurType) SendMessage(hCboBlurType, CB_SETCURSEL, g_bgBlurType, 0);
+        if (chkOutline) InvalidateRect(chkOutline, NULL, FALSE);
+        if (btnOutlineOpacity) InvalidateRect(btnOutlineOpacity, NULL, FALSE);
+        if (btnAreaOpacity) InvalidateRect(btnAreaOpacity, NULL, FALSE);
+        if (chkCopyBgImage) InvalidateRect(chkCopyBgImage, NULL, FALSE);
+        if (chkDeleteOldBg) InvalidateRect(chkDeleteOldBg, NULL, FALSE);
+        if (chkUnlockLimits) InvalidateRect(chkUnlockLimits, NULL, FALSE);
         UpdateOpacityDisplay();
         UpdateBlurDisplay();
         UpdateExtrapolateDisplay();
+        UpdateAntiNoiseDisplay();
+        UpdateMotionFilterDisplay();
+        UpdateRatioPrecisionDisplay();
         UpdateSpinDisplay();
+        UpdateRatioRowLayout(g_hwnd);
         ApplyBgBlur();
         InvalidateRect(g_hwnd, NULL, TRUE);
     }

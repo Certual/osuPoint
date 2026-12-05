@@ -124,8 +124,6 @@ struct ColorPaletteDef {
 
 inline const ColorPaletteDef g_availablePalettes[] = {
     { "system",  "System",       RGB(0, 0, 0) },
-    { "light",   "Light",        RGB(0, 120, 215) },
-    { "dark",    "Dark",         RGB(0, 120, 215) },
     { "pink",    "Sakura Pink",  RGB(255, 102, 170) },
     { "cyan",    "Ice Cyan",     RGB(0, 210, 255) },
     { "emerald", "Emerald",      RGB(0, 230, 118) },

@@ -120,6 +120,33 @@ static void FreeBackingBuffer() {
     }
 }
 
+static HWND s_pressedCtrl = NULL;
+static bool s_isDraggingVal = false;
+static POINT s_dragValStartPt = { 0, 0 };
+
+static BYTE GetEffectiveCardAlphaByte() noexcept {
+    return (g_uiOpacity >= 100) ? 255 : static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 0, 255));
+}
+
+static BYTE GetEffectiveOutlineAlphaByte() noexcept {
+    if (g_uiOutlineOpacity != 0) {
+        if (s_pBgBitmap && g_uiOpacity < 100) {
+            return static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 24, 255));
+        }
+        return static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 1.25)), 24, 125));
+    }
+    return 255;
+}
+
+static COLORREF BlendColor(COLORREF fg, COLORREF bg, BYTE alpha) noexcept {
+    int a = static_cast<int>(alpha);
+    int inv = 255 - a;
+    int r = (GetRValue(fg) * a + GetRValue(bg) * inv) / 255;
+    int g = (GetGValue(fg) * a + GetGValue(bg) * inv) / 255;
+    int b = (GetBValue(fg) * a + GetBValue(bg) * inv) / 255;
+    return RGB(r, g, b);
+}
+
 static void RenderBackingBuffer(HWND hwnd) {
     if (!hwnd) return;
     RECT rc;
@@ -179,11 +206,12 @@ static void RenderBackingBuffer(HWND hwnd) {
         }
 
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        BYTE alpha = (g_uiOpacity >= 100) ? 255 : static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 0, 255));
+        BYTE alpha = GetEffectiveCardAlphaByte();
+        BYTE borderAlpha = (g_uiOutlineOpacity != 0) ? GetEffectiveOutlineAlphaByte() : alpha;
         COLORREF cardBgCol = g_theme.cardBg;
         Gdiplus::SolidBrush cardBrush(Gdiplus::Color(alpha, GetRValue(cardBgCol), GetGValue(cardBgCol), GetBValue(cardBgCol)));
         COLORREF cardBorderCol = g_theme.cardBorder;
-        Gdiplus::Pen cardPen(Gdiplus::Color(alpha, GetRValue(cardBorderCol), GetGValue(cardBorderCol), GetBValue(cardBorderCol)), 1.0f);
+        Gdiplus::Pen cardPen(Gdiplus::Color(borderAlpha, GetRValue(cardBorderCol), GetGValue(cardBorderCol), GetBValue(cardBorderCol)), 1.0f);
 
         auto drawCard = [&](const RECT& cardRc) {
             float cx = static_cast<float>(cardRc.left);
@@ -206,12 +234,17 @@ static void RenderBackingBuffer(HWND hwnd) {
         drawCard(rightCardRc);
     }
     else {
+        COLORREF borderCol = (g_uiOutlineOpacity != 0)
+            ? BlendColor(g_theme.cardBorder, g_theme.bg, GetEffectiveOutlineAlphaByte())
+            : g_theme.cardBorder;
+        HPEN borderPen = CreatePen(PS_SOLID, 1, borderCol);
         HGDIOBJ oldBrush = SelectObject(s_hBackingDC, g_hBrushCard);
-        HGDIOBJ oldPen = SelectObject(s_hBackingDC, g_hPenCardBorder);
+        HGDIOBJ oldPen = SelectObject(s_hBackingDC, borderPen ? borderPen : g_hPenCardBorder);
         RoundRect(s_hBackingDC, leftCardRc.left, leftCardRc.top, leftCardRc.right, leftCardRc.bottom, cardRad, cardRad);
         RoundRect(s_hBackingDC, rightCardRc.left, rightCardRc.top, rightCardRc.right, rightCardRc.bottom, cardRad, cardRad);
         SelectObject(s_hBackingDC, oldPen);
         SelectObject(s_hBackingDC, oldBrush);
+        if (borderPen) DeleteObject(borderPen);
     }
     g_backingDirty = false;
 }
@@ -331,6 +364,7 @@ void AutoMatchRatio() {
     SetWindowTextA(hRatio, buf);
     g_lockRatio = true;
     if (chkRatio) InvalidateRect(chkRatio, NULL, FALSE);
+    UpdateRatioRowLayout(g_hwnd);
 
     g_isUpdatingUI = true;
     double ratio = ParseAspectRatio(buf);
@@ -376,6 +410,7 @@ void AutoMatchAreaRatio() {
     SetWindowTextA(hRatio, buf);
     g_lockRatio = true;
     if (chkRatio) InvalidateRect(chkRatio, NULL, FALSE);
+    UpdateRatioRowLayout(g_hwnd);
     SaveConfig();
 }
 
@@ -1034,20 +1069,60 @@ static void DrawPreview(HDC hdc) {
     int body_y = scaled_preview_y + offset_y;
     int body_w = active_w + 2 * scaled_bezel;
     int body_h = active_h + 2 * scaled_bezel;
-
-    SelectObject(hdc, g_hBrushPreviewBezel);
-    SelectObject(hdc, g_hPenCardBorder);
-    int bRad = static_cast<int>(std::round(8 * g_uiScale));
-    RoundRect(hdc, body_x, body_y, body_x + body_w, body_y + body_h, bRad, bRad);
-
     int act_left = body_x + scaled_bezel;
     int act_top = body_y + scaled_bezel;
     g_originX = act_left;
     g_originY = act_top;
 
-    SelectObject(hdc, g_hBrushPreviewActive);
-    SelectObject(hdc, g_hPenEditBorder);
-    Rectangle(hdc, act_left, act_top, act_left + active_w, act_top + active_h);
+    const BYTE outlineAlpha = GetEffectiveOutlineAlphaByte();
+    const bool useTranslucentSurface = (g_uiAreaOpacity != 0) || (s_pBgBitmap != nullptr && g_uiOpacity < 100);
+    const BYTE surfaceAlpha = (g_uiAreaOpacity != 0)
+        ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 1.95)), 24, 210))
+        : (s_pBgBitmap != nullptr ? GetEffectiveCardAlphaByte() : 255);
+
+    if (useTranslucentSurface) {
+        Gdiplus::Graphics gb(hdc);
+        gb.SetSmoothingMode(g_antialiasing ? Gdiplus::SmoothingModeHighQuality : Gdiplus::SmoothingModeDefault);
+        float bx = static_cast<float>(body_x);
+        float by = static_cast<float>(body_y);
+        float bw = static_cast<float>(body_w);
+        float bh = static_cast<float>(body_h);
+        float r = static_cast<float>((std::max)(4, static_cast<int>(std::round(4.0 * g_uiScale))));
+        float d = r * 2.0f;
+        Gdiplus::GraphicsPath bezelPath;
+        bezelPath.AddArc(bx, by, d, d, 180.0f, 90.0f);
+        bezelPath.AddArc(bx + bw - d, by, d, d, 270.0f, 90.0f);
+        bezelPath.AddArc(bx + bw - d, by + bh - d, d, d, 0.0f, 90.0f);
+        bezelPath.AddArc(bx, by + bh - d, d, d, 90.0f, 90.0f);
+        bezelPath.CloseFigure();
+
+        Gdiplus::SolidBrush bezelBrush(Gdiplus::Color(surfaceAlpha, GetRValue(g_theme.previewBezel), GetGValue(g_theme.previewBezel), GetBValue(g_theme.previewBezel)));
+        Gdiplus::Pen bezelPen(Gdiplus::Color(outlineAlpha, GetRValue(g_theme.cardBorder), GetGValue(g_theme.cardBorder), GetBValue(g_theme.cardBorder)), 1.0f);
+        gb.FillPath(&bezelBrush, &bezelPath);
+        gb.DrawPath(&bezelPen, &bezelPath);
+
+        Gdiplus::SolidBrush actBrush(Gdiplus::Color(surfaceAlpha, GetRValue(g_theme.previewActive), GetGValue(g_theme.previewActive), GetBValue(g_theme.previewActive)));
+        Gdiplus::Pen actPen(Gdiplus::Color(outlineAlpha, GetRValue(g_theme.border), GetGValue(g_theme.border), GetBValue(g_theme.border)), 1.0f);
+        gb.FillRectangle(&actBrush, static_cast<float>(act_left), static_cast<float>(act_top), static_cast<float>(active_w), static_cast<float>(active_h));
+        gb.DrawRectangle(&actPen, static_cast<float>(act_left), static_cast<float>(act_top), static_cast<float>(active_w), static_cast<float>(active_h));
+    } else {
+        COLORREF bezelBorderCol = (g_uiOutlineOpacity != 0) ? BlendColor(g_theme.cardBorder, g_theme.cardBg, outlineAlpha) : g_theme.cardBorder;
+        COLORREF actBorderCol = (g_uiOutlineOpacity != 0) ? BlendColor(g_theme.border, g_theme.previewBezel, outlineAlpha) : g_theme.border;
+        HPEN bezelPen = CreatePen(PS_SOLID, 1, bezelBorderCol);
+        HPEN actPen = CreatePen(PS_SOLID, 1, actBorderCol);
+
+        SelectObject(hdc, g_hBrushPreviewBezel);
+        SelectObject(hdc, bezelPen ? bezelPen : g_hPenCardBorder);
+        int bRad = static_cast<int>(std::round(8 * g_uiScale));
+        RoundRect(hdc, body_x, body_y, body_x + body_w, body_y + body_h, bRad, bRad);
+
+        SelectObject(hdc, g_hBrushPreviewActive);
+        SelectObject(hdc, actPen ? actPen : g_hPenEditBorder);
+        Rectangle(hdc, act_left, act_top, act_left + active_w, act_top + active_h);
+
+        if (bezelPen) DeleteObject(bezelPen);
+        if (actPen) DeleteObject(actPen);
+    }
 
     TransformConfig cfg = g_cfgStore.Load();
     double rad = cfg.rotation_deg * (PI / 180.0);
@@ -1083,15 +1158,21 @@ static void DrawPreview(HDC hdc) {
     BYTE ag = GetGValue(g_colorAccent);
     BYTE ab = GetBValue(g_colorAccent);
 
+    const BYTE areaFillAlpha = (g_uiAreaOpacity != 0)
+        ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 1.45)), 18, 165))
+        : 55;
+
     if (g_antialiasing) {
         Gdiplus::Graphics g(hdc);
         g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
         g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
-        Gdiplus::SolidBrush fillBrush(Gdiplus::Color(55, ar, ag, ab));
-        g.FillPolygon(&fillBrush, gfPts, 4);
+        if (!g_uiOutline) {
+            Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
+            g.FillPolygon(&fillBrush, gfPts, 4);
+        }
 
-        Gdiplus::Pen outlinePen(Gdiplus::Color(255, ar, ag, ab), 1.6f);
+        Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
         outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
         g.DrawPolygon(&outlinePen, gfPts, 4);
 
@@ -1103,8 +1184,8 @@ static void DrawPreview(HDC hdc) {
         if (!g_lockDrag) {
             float hr = static_cast<float>((std::max)(3, static_cast<int>(std::round(3.5 * g_uiScale))));
             COLORREF dotBg = g_isLightTheme ? RGB(40, 40, 48) : RGB(240, 240, 245);
-            Gdiplus::SolidBrush dotBrush(Gdiplus::Color(255, GetRValue(dotBg), GetGValue(dotBg), GetBValue(dotBg)));
-            Gdiplus::Pen dotPen(Gdiplus::Color(255, ar, ag, ab), 1.0f);
+            Gdiplus::SolidBrush dotBrush(Gdiplus::Color(outlineAlpha, GetRValue(dotBg), GetGValue(dotBg), GetBValue(dotBg)));
+            Gdiplus::Pen dotPen(Gdiplus::Color(outlineAlpha, ar, ag, ab), 1.0f);
             for (int i = 0; i < 4; ++i) {
                 float px = gfPts[i].X;
                 float py = gfPts[i].Y;
@@ -1114,13 +1195,15 @@ static void DrawPreview(HDC hdc) {
         }
     }
     else {
-        HGDIOBJ oldBrush = SelectObject(hdc, g_hBrushAccentSubtle);
-        HGDIOBJ oldPen = SelectObject(hdc, g_hPenAccent);
+        COLORREF accentOutCol = (g_uiOutlineOpacity != 0) ? BlendColor(g_colorAccent, g_theme.previewActive, outlineAlpha) : g_colorAccent;
+        HPEN accentOutPen = CreatePen(PS_SOLID, 1, accentOutCol);
+        HGDIOBJ oldBrush = SelectObject(hdc, g_uiOutline ? GetStockObject(HOLLOW_BRUSH) : g_hBrushAccentSubtle);
+        HGDIOBJ oldPen = SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
         Polygon(hdc, polyPts, 4);
 
         if (!g_lockDrag) {
             SelectObject(hdc, g_hBrushText);
-            SelectObject(hdc, g_hPenAccentThin);
+            SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccentThin);
             int hr = (std::max)(3, static_cast<int>(std::round(3.5 * g_uiScale)));
             for (int i = 0; i < 4; ++i) {
                 Ellipse(hdc, g_previewCorners[i].x - hr, g_previewCorners[i].y - hr,
@@ -1128,7 +1211,7 @@ static void DrawPreview(HDC hdc) {
             }
         }
 
-        SelectObject(hdc, g_hPenAccent);
+        SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
         MoveToEx(hdc, g_previewCenter.x - 5, g_previewCenter.y, NULL);
         LineTo(hdc, g_previewCenter.x + 6, g_previewCenter.y);
         MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y - 5, NULL);
@@ -1136,6 +1219,7 @@ static void DrawPreview(HDC hdc) {
 
         SelectObject(hdc, oldBrush);
         SelectObject(hdc, oldPen);
+        if (accentOutPen) DeleteObject(accentOutPen);
     }
 }
 
@@ -1455,28 +1539,29 @@ void SetAcrylicBlur(HWND hwnd, bool enable) {
 
 static const char* s_manualEntries[] = {
     "--- AREA ---",
-    "Width / Height: Tablet active area dimensions in millimeters (mm).",
-    "Center X / Center Y: Offset of the area center from tablet origin (mm).",
-    "Rotation: Clockwise rotation angle in degrees (0 - 360).",
+    "W / H: Tablet active area dimensions in millimeters (mm).",
+    "X / Y: Offset of the area center from tablet origin (mm).",
+    "R: Clockwise rotation angle in degrees (0 - 360).",
     "Ratio: Forces area height to maintain monitor or custom aspect ratio.",
     "Screen / Area: Auto-matches aspect ratio from monitor or current area.",
-    "Full Area (Reset): Resets area dimensions to the maximum tablet surface.",
-    "Lock Area: Prevents accidental dragging or resizing in the visual area preview.",
-    "Clip Area: Clamps cursor coordinates strictly within the mapped area.",
-    "Pen Click: Enables or disables tablet pen tip click events.",
+    "Area Reset: Resets area dimensions to the maximum tablet surface.",
+    "Lock: Prevents accidental dragging or resizing in the visual area preview.",
+    "Clip: Clamps cursor coordinates strictly within the mapped area.",
+    "Pen: Enables or disables tablet pen tip click events.",
     "",
     "--- PEN & MOUSE ---",
     "Soft Edges: Smooths pen cursor boundary transitions near area edges.",
-    "Debug Mode: Renders real-time telemetry, raw input coords, and FPS counters.",
+    "Debug Mode: Renders real-time telemetry, raw input coords, and diagnostics.",
     "Outline Only: Disables solid area fills and renders modern thin borders.",
     "Outline Opacity: Adjusts border opacity level.",
     "Area Opacity: Adjusts area interior fill opacity.",
+    "+ Image: Browse file or hover + Ctrl+V to paste wallpaper from clipboard.",
     "",
     "--- LATENCY & SMOOTHING ---",
     "Extrapolate: Predictive kinematic lead in mm to counter display latency.",
     "Anti-Noise: High-frequency jitter reduction filter (0% - 100%).",
     "Motion Filter: Dynamic adaptive smoothing curve for fast movements (0% - 100%).",
-    "Latency Spin: Multi-threaded high-priority spin-wait polling (0% - 100%).",
+    "Latency Spin: Hybrid pre-arrival spin-wait polling (0% - 100%).",
     "",
     "--- APPEARANCE & THEME ---",
     "Style: Switch between Normal (Classic Solid) and Acrylic (Fluent Blur).",
@@ -1654,8 +1739,69 @@ void ShowHelpManual(HWND hParent) {
     }
 }
 
-static bool s_isDraggingVal = false;
-static POINT s_dragValStartPt = { 0, 0 };
+static WNDPROC g_origClickBtnProc = NULL;
+
+static LRESULT CALLBACK ClickOnPressSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    int ctrlId = GetDlgCtrlID(hwnd);
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: {
+        s_pressedCtrl = hwnd;
+        InvalidateRect(hwnd, NULL, FALSE);
+        TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+        TrackMouseEvent(&tme);
+        HWND hParent = GetParent(hwnd);
+        if (hParent) {
+            SendMessage(hParent, WM_COMMAND, MAKEWPARAM(ctrlId, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+        }
+        if (IsWindow(hwnd) && s_pressedCtrl == hwnd) {
+            // Clear pressed highlight after synchronous modal handlers (Save/Pick/+Image)
+            if (ctrlId == 1010 || ctrlId == 1014 || ctrlId == 1016 || ctrlId == 1017 || ctrlId == 1043) {
+                s_pressedCtrl = NULL;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+    case WM_MOUSELEAVE:
+    case WM_KILLFOCUS:
+    case WM_CAPTURECHANGED: {
+        if (s_pressedCtrl == hwnd) {
+            s_pressedCtrl = NULL;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        if (msg == WM_LBUTTONUP) return 0;
+        break;
+    }
+    case WM_KEYDOWN: {
+        if (wParam == VK_SPACE || wParam == VK_RETURN) {
+            if ((lParam & (1LL << 30)) == 0) {
+                s_pressedCtrl = hwnd;
+                InvalidateRect(hwnd, NULL, FALSE);
+                HWND hParent = GetParent(hwnd);
+                if (hParent) {
+                    SendMessage(hParent, WM_COMMAND, MAKEWPARAM(ctrlId, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+                }
+            }
+            return 0;
+        }
+        break;
+    }
+    case WM_KEYUP: {
+        if (wParam == VK_SPACE || wParam == VK_RETURN) {
+            if (s_pressedCtrl == hwnd) {
+                s_pressedCtrl = NULL;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        break;
+    }
+    }
+    if (!g_origClickBtnProc) return DefWindowProcA(hwnd, msg, wParam, lParam);
+    return CallWindowProcA(g_origClickBtnProc, hwnd, msg, wParam, lParam);
+}
 
 LRESULT CALLBACK DragValSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     int ctrlId = GetDlgCtrlID(hwnd);
@@ -1960,9 +2106,7 @@ void SwitchTab(int tabIndex) {
 
     if (g_activeTab == 0) {
         for (HWND c : mainControls) { if (c) ShowWindow(c, SW_SHOW); }
-        if (hRatio && !g_lockRatio) {
-            ShowWindow(hRatio, SW_HIDE);
-        }
+        UpdateRatioRowLayout(g_hwnd);
         UpdateStatusText();
     } else if (g_activeTab == 2) {
         for (HWND c : miscControls) { if (c) ShowWindow(c, SW_SHOW); }
@@ -1990,6 +2134,35 @@ void SwitchTab(int tabIndex) {
     RedrawWindow(g_hwnd, &leftCardRc, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_UPDATENOW);
 
     SaveConfig();
+}
+
+void UpdateRatioRowLayout(HWND hwnd) {
+    if (!hwnd) return;
+    const double sc = g_uiScale;
+    auto S = [sc](int v) noexcept -> int {
+        return static_cast<int>(std::round(v * sc));
+    };
+
+    if (g_activeTab != 0) {
+        if (hRatio) ShowWindow(hRatio, SW_HIDE);
+        return;
+    }
+
+    if (g_lockRatio) {
+        if (hRatio) {
+            SetWindowPos(hRatio, NULL, S(78), S(187), S(66), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
+            ShowWindow(hRatio, SW_SHOW);
+        }
+        if (btnAutoRatio) SetWindowPos(btnAutoRatio, NULL, S(148), S(187), S(73), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
+        if (btnArea) SetWindowPos(btnArea, NULL, S(225), S(187), S(73), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        if (hRatio) ShowWindow(hRatio, SW_HIDE);
+        if (btnAutoRatio) SetWindowPos(btnAutoRatio, NULL, S(78), S(187), S(108), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
+        if (btnArea) SetWindowPos(btnArea, NULL, S(190), S(187), S(108), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    RECT rowRc = { S(16), S(185), S(300), S(213) };
+    RedrawWindow(hwnd, &rowRc, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
 }
 
 void RelayoutUI(HWND hwnd) {
@@ -2024,24 +2197,24 @@ void RelayoutUI(HWND hwnd) {
         { hCboPreset,        78,  73, 126, 140 },
         { btnSavePreset,    208,  73,  43, 24 },
         { btnDelPreset,     255,  73,  43, 24 },
-        { lblW,              18, 105,  24, 20 },
-        { hW,                44, 103, 110, 24 },
-        { lblH,             162, 105,  24, 20 },
-        { hH,               188, 103, 110, 24 },
-        { lblCX,             18, 133,  24, 20 },
-        { hCX,               44, 131, 110, 24 },
-        { lblCY,            162, 133,  24, 20 },
-        { hCY,              188, 131, 110, 24 },
-        { lblRot,            18, 161,  24, 20 },
-        { hRot,              44, 159, 110, 24 },
+        { lblW,              18, 105,  20, 20 },
+        { hW,                40, 103, 114, 24 },
+        { lblH,             162, 105,  20, 20 },
+        { hH,               184, 103, 114, 24 },
+        { lblCX,             18, 133,  20, 20 },
+        { hCX,               40, 131, 114, 24 },
+        { lblCY,            162, 133,  20, 20 },
+        { hCY,              184, 131, 114, 24 },
+        { lblRot,            18, 161,  20, 20 },
+        { hRot,              40, 159, 114, 24 },
         { chkRatio,          18, 187,  56, 24 },
         { hRatio,            78, 187,  66, 24 },
         { btnAutoRatio,     148, 187,  73, 24 },
         { btnArea,          225, 187,  73, 24 },
-        { chkLockDrag,       18, 218,  56, 22 },
-        { chkClipArea,       78, 218,  56, 22 },
-        { chkPenClick,      138, 218,  56, 22 },
-        { btnReset,         202, 217,  96, 24 },
+        { chkLockDrag,       18, 218,  52, 22 },
+        { chkClipArea,       74, 218,  52, 22 },
+        { chkPenClick,      130, 218,  50, 22 },
+        { btnReset,         186, 217, 112, 24 },
 
         // [27..29] Settings SubTabs
         { btnSubTune,        18,  48,  90, 22 },
@@ -2175,11 +2348,12 @@ void UpdateStatusText() noexcept {
         
         uint32_t lat_p50 = 0, lat_p99 = 0, lat_max = 0, lat_min = 0;
         uint32_t jit = 0;
+        uint32_t jit_avgintv = 0;
 
         if (g_debugMode) {
             g_latencyStats.Compute(lat_p50, lat_p99, lat_max, lat_min);
 
-            uint32_t jit_stddev = 0, jit_avgintv = 0;
+            uint32_t jit_stddev = 0;
             g_jitterStats.Compute(jit_stddev, jit_avgintv);
             jit = g_jitterStats.GetJitterUs();
             if (jit == 0 && jit_stddev > 0) jit = jit_stddev;
@@ -2283,18 +2457,52 @@ void UpdateStatusText() noexcept {
             }
 
             ct.hz = s_hzEma;
+            static uint64_t s_lastSendCount = 0;
+            static double s_sendHzEma = 0.0;
+            uint64_t curSend = g_sendInputsSent.load(std::memory_order_relaxed);
+            if (curSend < s_lastSendCount) {
+                s_lastSendCount = 0;
+                s_sendHzEma = 0.0;
+            }
+            double sendHz = (curSend - s_lastSendCount) / 0.5;
+            s_lastSendCount = curSend;
+            s_sendHzEma = (s_sendHzEma == 0.0) ? sendHz : (s_sendHzEma * 0.3 + sendHz * 0.7);
+            ct.sendHz = s_sendHzEma;
+
             ct.ep = bestEp;
             ct.okCount = w_ok;
             ct.rejCount = w_rej;
+            ct.sendCount = curSend;
+            ct.coalescedCount = g_reportsCoalesced.load(std::memory_order_relaxed);
+            ct.clippedCount = g_reportsClipped.load(std::memory_order_relaxed);
+            ct.ringOverflowCount = g_ringOverflows.load(std::memory_order_relaxed);
+            ct.ringMaxDepth = g_ringMaxDepth.load(std::memory_order_relaxed);
+            ct.reconnectCount = g_reconnectCount.load(std::memory_order_relaxed);
             ct.dedupPct = dedupPct;
-            ct.extrapEnabled = g_extrapolation;
+            ct.extrapEnabled = (g_extrapolationMm > 0.0 || g_extrapolation);
             ct.extrapTau = g_extrapolationTau;
+            ct.extrapLeadMm = g_diagLeadMm100.load(std::memory_order_relaxed) / 100.0;
+            ct.penSpeedMmS = g_diagSpeedMmS10.load(std::memory_order_relaxed) / 10.0;
+            ct.filterAlpha = g_diagAlpha1000.load(std::memory_order_relaxed) / 1000.0;
+            ct.spinPercent = g_spinPercent;
+            ct.filterPercent = g_filterPercent;
+            ct.motionFilterPercent = g_motionFilterPercent;
+            uint64_t wakeTot = g_waitWakeTotal.load(std::memory_order_relaxed);
+            uint64_t spinHits = g_spinWakeHits.load(std::memory_order_relaxed);
+            ct.spinHitPct = (wakeTot > 0) ? (spinHits * 100.0 / wakeTot) : 0.0;
             ct.lat_p50 = lat_p50;
             ct.lat_p99 = lat_p99;
             ct.lat_max = lat_max;
             ct.jit = jit;
+            ct.intvMinUs = g_intvMinUs.load(std::memory_order_relaxed);
+            ct.intvAvgUs = jit_avgintv;
+            ct.intvMaxUs = g_intvMaxUs.load(std::memory_order_relaxed);
             ct.lastErr = lastErr;
             ct.connCount = eps;
+            ct.sharedMode = isShared;
+            for (int i = 0; i < 4; ++i) {
+                ct.epCounts[i] = g_epCount[i].load(std::memory_order_relaxed);
+            }
             UpdatePinnedTelemetry(ct);
         }
     }
@@ -2342,6 +2550,221 @@ void UpdateStatusText() noexcept {
         strncpy_s(g_nid.szTip, sizeof(g_nid.szTip), tip, _TRUNCATE);
         Shell_NotifyIconA(NIM_MODIFY, &g_nid);
     }
+}
+
+static void DeleteOldCopiedBgImageIfEnabled(const std::string& oldImg, const std::string& newPath) {
+    if (!g_deleteOldBgImage || oldImg.empty() || _stricmp(oldImg.c_str(), newPath.c_str()) == 0) {
+        return;
+    }
+    const char* oldFname = strrchr(oldImg.c_str(), '\\');
+    if (!oldFname) oldFname = strrchr(oldImg.c_str(), '/');
+    oldFname = oldFname ? (oldFname + 1) : oldImg.c_str();
+
+    auto trackIt = std::find_if(g_copiedBgImages.begin(), g_copiedBgImages.end(),
+        [&](const std::string& item) {
+            return _stricmp(item.c_str(), oldImg.c_str()) == 0 || _stricmp(item.c_str(), oldFname) == 0;
+        });
+
+    if (trackIt != g_copiedBgImages.end()) {
+        std::string oldFullPath = oldImg;
+        if (oldFullPath.find(':') == std::string::npos && oldFullPath.rfind("\\\\", 0) != 0) {
+            oldFullPath = g_baseDir + oldImg;
+        }
+        bool isInsideBase = (_strnicmp(oldFullPath.c_str(), g_baseDir.c_str(), g_baseDir.length()) == 0);
+        bool hasNoTraversal = (oldFullPath.find("..") == std::string::npos);
+        const char* ext = strrchr(oldFullPath.c_str(), '.');
+        bool validExt = ext && (_stricmp(ext, ".png") == 0 || _stricmp(ext, ".jpg") == 0 ||
+                                _stricmp(ext, ".jpeg") == 0 || _stricmp(ext, ".bmp") == 0);
+
+        std::string curNewFull = newPath;
+        if (curNewFull.find(':') == std::string::npos && curNewFull.rfind("\\\\", 0) != 0) {
+            curNewFull = g_baseDir + newPath;
+        }
+
+        if (isInsideBase && hasNoTraversal && validExt && _stricmp(oldFullPath.c_str(), curNewFull.c_str()) != 0) {
+            if (s_pOriginalBgBitmap) {
+                delete s_pOriginalBgBitmap;
+                s_pOriginalBgBitmap = nullptr;
+            }
+            if (s_pBgBitmap) {
+                delete s_pBgBitmap;
+                s_pBgBitmap = nullptr;
+            }
+            DeleteFileA(oldFullPath.c_str());
+            g_copiedBgImages.erase(trackIt);
+        }
+    }
+}
+
+static void FinishApplyBgImage(HWND hwnd, const std::string& newPath) {
+    g_bgImagePath = newPath;
+    LoadBackgroundImage(g_bgImagePath);
+    TriggerBackingRedraw(hwnd);
+    for (auto& cp : g_customPalettes) {
+        if (_stricmp(cp.name.c_str(), g_activePalette.c_str()) == 0) {
+            cp.bg_image = g_bgImagePath;
+            break;
+        }
+    }
+    SaveConfig();
+}
+
+static void ApplyBackgroundImageFile(HWND hwnd, const char* srcFile) {
+    if (!srcFile || !srcFile[0]) return;
+    std::string oldImg = g_bgImagePath;
+    std::string newPath;
+
+    if (g_copyBgImage) {
+        const char* fname = strrchr(srcFile, '\\');
+        if (!fname) fname = strrchr(srcFile, '/');
+        fname = fname ? (fname + 1) : srcFile;
+        std::string targetPath = g_baseDir + fname;
+        if (_stricmp(srcFile, targetPath.c_str()) != 0) {
+            DWORD attr = GetFileAttributesA(targetPath.c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                CopyFileA(srcFile, targetPath.c_str(), FALSE);
+            }
+        }
+        auto it = std::find_if(g_copiedBgImages.begin(), g_copiedBgImages.end(),
+            [&](const std::string& item) { return _stricmp(item.c_str(), fname) == 0; });
+        if (it == g_copiedBgImages.end()) {
+            g_copiedBgImages.push_back(fname);
+        }
+        newPath = fname;
+    } else {
+        newPath = srcFile;
+    }
+
+    DeleteOldCopiedBgImageIfEnabled(oldImg, newPath);
+    FinishApplyBgImage(hwnd, newPath);
+}
+
+static bool GetPngEncoderClsid(CLSID* pClsid) {
+    UINT num = 0, size = 0;
+    Gdiplus::GetImageEncodersSize(&num, &size);
+    if (size == 0) return false;
+    std::vector<BYTE> buf(size);
+    auto* pInfo = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
+    if (Gdiplus::GetImageEncoders(num, size, pInfo) != Gdiplus::Ok) return false;
+    for (UINT i = 0; i < num; ++i) {
+        if (pInfo[i].MimeType && wcscmp(pInfo[i].MimeType, L"image/png") == 0) {
+            *pClsid = pInfo[i].Clsid;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool PasteBgImageFromClipboard(HWND hwnd) {
+    if (!OpenClipboard(hwnd)) return false;
+
+    // Case 1: File drop (copied image file from Explorer)
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+        HANDLE hDrop = GetClipboardData(CF_HDROP);
+        if (hDrop) {
+            char filePath[MAX_PATH] = "";
+            if (DragQueryFileA(reinterpret_cast<HDROP>(hDrop), 0, filePath, MAX_PATH) > 0) {
+                std::wstring wTest = Utf8ToUtf16(filePath);
+                Gdiplus::Bitmap* probe = Gdiplus::Bitmap::FromFile(wTest.c_str());
+                bool ok = (probe && probe->GetLastStatus() == Gdiplus::Ok && probe->GetWidth() > 0);
+                if (probe) delete probe;
+                if (ok) {
+                    CloseClipboard();
+                    ApplyBackgroundImageFile(hwnd, filePath);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Build target file path respecting Copy to App
+    char nameBuf[64];
+    snprintf(nameBuf, sizeof(nameBuf), "clipboard_bg_%llu.png", static_cast<unsigned long long>(GetTickCount64()));
+    std::string destFullPath;
+    std::string newPath;
+    if (g_copyBgImage) {
+        destFullPath = g_baseDir + nameBuf;
+        newPath = nameBuf;
+    } else {
+        char tempDir[MAX_PATH] = "";
+        DWORD tLen = GetTempPathA(MAX_PATH, tempDir);
+        destFullPath = (tLen > 0 ? std::string(tempDir) : g_baseDir) + nameBuf;
+        newPath = destFullPath;
+    }
+
+    bool saved = false;
+    static const UINT s_pngFmt = RegisterClipboardFormatA("PNG");
+    if (s_pngFmt && IsClipboardFormatAvailable(s_pngFmt)) {
+        HANDLE hPng = GetClipboardData(s_pngFmt);
+        if (hPng) {
+            SIZE_T sz = GlobalSize(hPng);
+            const void* ptr = GlobalLock(hPng);
+            if (ptr && sz >= 8) {
+                std::ofstream out(Utf8ToUtf16(destFullPath), std::ios::binary | std::ios::trunc);
+                if (out.is_open()) {
+                    out.write(static_cast<const char*>(ptr), static_cast<std::streamsize>(sz));
+                    saved = out.good();
+                }
+            }
+            if (ptr) GlobalUnlock(hPng);
+        }
+    }
+
+    if (!saved) {
+        CLSID pngClsid{};
+        if (GetPngEncoderClsid(&pngClsid)) {
+            Gdiplus::Bitmap* clipBmp = nullptr;
+            if (IsClipboardFormatAvailable(CF_BITMAP)) {
+                HBITMAP hBmp = reinterpret_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+                HPALETTE hPal = reinterpret_cast<HPALETTE>(GetClipboardData(CF_PALETTE));
+                if (hBmp) {
+                    clipBmp = Gdiplus::Bitmap::FromHBITMAP(hBmp, hPal);
+                }
+            } else if (IsClipboardFormatAvailable(CF_DIB)) {
+                HANDLE hDib = GetClipboardData(CF_DIB);
+                if (hDib) {
+                    auto* pBmi = reinterpret_cast<BITMAPINFO*>(GlobalLock(hDib));
+                    if (pBmi) {
+                        DWORD clrUsed = pBmi->bmiHeader.biClrUsed;
+                        if (clrUsed == 0 && pBmi->bmiHeader.biBitCount <= 8) {
+                            clrUsed = 1u << pBmi->bmiHeader.biBitCount;
+                        }
+                        DWORD maskBytes = (pBmi->bmiHeader.biCompression == BI_BITFIELDS && pBmi->bmiHeader.biSize == sizeof(BITMAPINFOHEADER)) ? 12 : 0;
+                        const BYTE* bits = reinterpret_cast<const BYTE*>(pBmi) + pBmi->bmiHeader.biSize + clrUsed * sizeof(RGBQUAD) + maskBytes;
+                        clipBmp = Gdiplus::Bitmap::FromBITMAPINFO(pBmi, const_cast<BYTE*>(bits));
+                        GlobalUnlock(hDib);
+                    }
+                }
+            }
+            if (clipBmp) {
+                if (clipBmp->GetLastStatus() == Gdiplus::Ok) {
+                    std::wstring wDest = Utf8ToUtf16(destFullPath);
+                    saved = (clipBmp->Save(wDest.c_str(), &pngClsid, nullptr) == Gdiplus::Ok);
+                }
+                delete clipBmp;
+            }
+        }
+    }
+
+    CloseClipboard();
+
+    if (!saved) {
+        MessageBeep(MB_ICONWARNING);
+        return false;
+    }
+
+    std::string oldImg = g_bgImagePath;
+    if (g_copyBgImage) {
+        auto it = std::find_if(g_copiedBgImages.begin(), g_copiedBgImages.end(),
+            [&](const std::string& item) { return _stricmp(item.c_str(), newPath.c_str()) == 0; });
+        if (it == g_copiedBgImages.end()) {
+            g_copiedBgImages.push_back(newPath);
+        }
+    }
+
+    DeleteOldCopiedBgImageIfEnabled(oldImg, newPath);
+    FinishApplyBgImage(hwnd, newPath);
+    return true;
 }
 
 static std::string GetComboSelectedText(HWND hCbo) {
@@ -2732,12 +3155,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (chkDebugMode) InvalidateRect(chkDebugMode, NULL, FALSE);
             SetupDebugConsole(g_debugMode);
             if (g_debugMode) {
-                g_wacomStats.accepted.store(0, std::memory_order_relaxed);
-                g_wacomStats.rejected.store(0, std::memory_order_relaxed);
-                g_wacomStats.glitches.store(0, std::memory_order_relaxed);
-                g_reportsReceived.store(0, std::memory_order_relaxed);
-                g_reportsDeduped.store(0, std::memory_order_relaxed);
-                for (int i = 0; i < 4; ++i) g_epCount[i].store(0, std::memory_order_relaxed);
+                ResetDebugTelemetry();
             }
             UpdateStatusText();
             SaveConfig();
@@ -2892,81 +3310,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ofn.nMaxFile = sizeof(szFile);
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
             if (GetOpenFileNameA(&ofn)) {
-                std::string oldImg = g_bgImagePath;
-                std::string newPath;
-
-                if (g_copyBgImage) {
-                    const char* fname = strrchr(szFile, '\\');
-                    if (!fname) fname = strrchr(szFile, '/');
-                    fname = fname ? (fname + 1) : szFile;
-                    std::string targetPath = g_baseDir + fname;
-                    if (_stricmp(szFile, targetPath.c_str()) != 0) {
-                        DWORD attr = GetFileAttributesA(targetPath.c_str());
-                        if (attr == INVALID_FILE_ATTRIBUTES) {
-                            CopyFileA(szFile, targetPath.c_str(), FALSE);
-                        }
-                    }
-                    auto it = std::find_if(g_copiedBgImages.begin(), g_copiedBgImages.end(),
-                        [&](const std::string& item) { return _stricmp(item.c_str(), fname) == 0; });
-                    if (it == g_copiedBgImages.end()) {
-                        g_copiedBgImages.push_back(fname);
-                    }
-                    newPath = fname;
-                } else {
-                    newPath = szFile;
-                }
-
-                if (g_deleteOldBgImage && !oldImg.empty() && _stricmp(oldImg.c_str(), newPath.c_str()) != 0) {
-                    const char* oldFname = strrchr(oldImg.c_str(), '\\');
-                    if (!oldFname) oldFname = strrchr(oldImg.c_str(), '/');
-                    oldFname = oldFname ? (oldFname + 1) : oldImg.c_str();
-
-                    auto trackIt = std::find_if(g_copiedBgImages.begin(), g_copiedBgImages.end(),
-                        [&](const std::string& item) {
-                            return _stricmp(item.c_str(), oldImg.c_str()) == 0 || _stricmp(item.c_str(), oldFname) == 0;
-                        });
-
-                    if (trackIt != g_copiedBgImages.end()) {
-                        std::string oldFullPath = oldImg;
-                        if (oldFullPath.find(':') == std::string::npos && oldFullPath.rfind("\\\\", 0) != 0) {
-                            oldFullPath = g_baseDir + oldImg;
-                        }
-                        bool isInsideBase = (_strnicmp(oldFullPath.c_str(), g_baseDir.c_str(), g_baseDir.length()) == 0);
-                        bool hasNoTraversal = (oldFullPath.find("..") == std::string::npos);
-                        const char* ext = strrchr(oldFullPath.c_str(), '.');
-                        bool validExt = ext && (_stricmp(ext, ".png") == 0 || _stricmp(ext, ".jpg") == 0 ||
-                                                _stricmp(ext, ".jpeg") == 0 || _stricmp(ext, ".bmp") == 0);
-
-                        std::string curNewFull = newPath;
-                        if (curNewFull.find(':') == std::string::npos && curNewFull.rfind("\\\\", 0) != 0) {
-                            curNewFull = g_baseDir + newPath;
-                        }
-
-                        if (isInsideBase && hasNoTraversal && validExt && _stricmp(oldFullPath.c_str(), curNewFull.c_str()) != 0) {
-                            if (s_pOriginalBgBitmap) {
-                                delete s_pOriginalBgBitmap;
-                                s_pOriginalBgBitmap = nullptr;
-                            }
-                            if (s_pBgBitmap) {
-                                delete s_pBgBitmap;
-                                s_pBgBitmap = nullptr;
-                            }
-                            DeleteFileA(oldFullPath.c_str());
-                            g_copiedBgImages.erase(trackIt);
-                        }
-                    }
-                }
-
-                g_bgImagePath = newPath;
-                LoadBackgroundImage(g_bgImagePath);
-                TriggerBackingRedraw(hwnd);
-                for (auto& cp : g_customPalettes) {
-                    if (_stricmp(cp.name.c_str(), g_activePalette.c_str()) == 0) {
-                        cp.bg_image = g_bgImagePath;
-                        break;
-                    }
-                }
-                SaveConfig();
+                ApplyBackgroundImageFile(hwnd, szFile);
             }
         }
         if (LOWORD(wParam) == 1032) {
@@ -2994,6 +3338,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (LOWORD(wParam) == 1002) {
             g_lockRatio = !g_lockRatio;
             InvalidateRect(chkRatio, NULL, FALSE);
+            UpdateRatioRowLayout(hwnd);
             if (g_lockRatio) {
                 char rBuf[32];
                 GetWindowTextA(hRatio, rBuf, 32);
@@ -3106,7 +3451,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             int tabIdx = pDIS->CtlID - 1050;
             bool isSelected = (g_activeTab == tabIdx);
             COLORREF bgCol = isSelected ? (g_isLightTheme ? RGB(225, 225, 235) : RGB(36, 36, 44)) : (g_isLightTheme ? RGB(242, 242, 248) : RGB(26, 26, 32));
-            COLORREF borderCol = isSelected ? g_colorAccent : g_theme.cardBorder;
+            COLORREF baseBorderCol = isSelected ? g_colorAccent : g_theme.cardBorder;
+            COLORREF borderCol = (g_uiOutlineOpacity != 0) ? BlendColor(baseBorderCol, g_theme.cardBg, GetEffectiveOutlineAlphaByte()) : baseBorderCol;
             HBRUSH tabBg = CreateSolidBrush(bgCol);
             HPEN tabPen = CreatePen(PS_SOLID, 1, borderCol);
             HGDIOBJ ob = SelectObject(pDIS->hDC, tabBg);
@@ -3137,7 +3483,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             int subIdx = pDIS->CtlID - 1046;
             bool isSelected = (static_cast<int>(g_settingsSubTab) == subIdx);
             COLORREF bgCol = isSelected ? (g_isLightTheme ? RGB(225, 225, 235) : RGB(36, 36, 44)) : (g_isLightTheme ? RGB(242, 242, 248) : RGB(26, 26, 32));
-            COLORREF borderCol = isSelected ? g_colorAccent : g_theme.cardBorder;
+            COLORREF baseBorderCol = isSelected ? g_colorAccent : g_theme.cardBorder;
+            COLORREF borderCol = (g_uiOutlineOpacity != 0) ? BlendColor(baseBorderCol, g_theme.cardBg, GetEffectiveOutlineAlphaByte()) : baseBorderCol;
             HBRUSH tabBg = CreateSolidBrush(bgCol);
             HPEN tabPen = CreatePen(PS_SOLID, 1, borderCol);
             HGDIOBJ ob = SelectObject(pDIS->hDC, tabBg);
@@ -3173,13 +3520,41 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             pDIS->CtlID == 1029 || pDIS->CtlID == 1030 || pDIS->CtlID == 1031 ||
             pDIS->CtlID == 1034 || pDIS->CtlID == 1035 || pDIS->CtlID == 1036 || pDIS->CtlID == 1043 || pDIS->CtlID == 1054 || pDIS->CtlID == 1055 || pDIS->CtlID == 1056 || pDIS->CtlID == 1069 || pDIS->CtlID == 1070 || pDIS->CtlID == 1071) {
 
-            bool pressed = (pDIS->itemState & ODS_SELECTED);
-            HBRUSH btnBrush = CreateSolidBrush(pressed ? g_colorAccentPressed : COLOR_EDIT_BG);
-            HPEN btnPen = CreatePen(PS_SOLID, 1, pressed ? g_colorAccent : COLOR_BORDER);
-            HGDIOBJ ob = SelectObject(pDIS->hDC, btnBrush);
-            HGDIOBJ op = SelectObject(pDIS->hDC, btnPen);
+            bool pressed = (pDIS->itemState & ODS_SELECTED) || (s_pressedCtrl == pDIS->hwndItem);
+            COLORREF fillCol = pressed ? g_colorAccentPressed : COLOR_EDIT_BG;
+            COLORREF baseBorderCol = pressed ? g_colorAccent : COLOR_BORDER;
+            COLORREF borderCol = (g_uiOutlineOpacity != 0) ? BlendColor(baseBorderCol, g_theme.cardBg, GetEffectiveOutlineAlphaByte()) : baseBorderCol;
 
-            RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 6, 6);
+            if (s_pBgBitmap && !pressed && g_uiOpacity < 100) {
+                Gdiplus::Graphics g(pDIS->hDC);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                BYTE ba = GetEffectiveCardAlphaByte();
+                BYTE oa = (g_uiOutlineOpacity != 0) ? GetEffectiveOutlineAlphaByte() : ba;
+                float bx = static_cast<float>(pDIS->rcItem.left);
+                float by = static_cast<float>(pDIS->rcItem.top);
+                float bw = static_cast<float>(pDIS->rcItem.right - pDIS->rcItem.left - 1);
+                float bh = static_cast<float>(pDIS->rcItem.bottom - pDIS->rcItem.top - 1);
+                float d = 6.0f;
+                Gdiplus::GraphicsPath gp;
+                gp.AddArc(bx, by, d, d, 180.0f, 90.0f);
+                gp.AddArc(bx + bw - d, by, d, d, 270.0f, 90.0f);
+                gp.AddArc(bx + bw - d, by + bh - d, d, d, 0.0f, 90.0f);
+                gp.AddArc(bx, by + bh - d, d, d, 90.0f, 90.0f);
+                gp.CloseFigure();
+                Gdiplus::SolidBrush br(Gdiplus::Color(ba, GetRValue(fillCol), GetGValue(fillCol), GetBValue(fillCol)));
+                Gdiplus::Pen pn(Gdiplus::Color(oa, GetRValue(baseBorderCol), GetGValue(baseBorderCol), GetBValue(baseBorderCol)), 1.0f);
+                g.FillPath(&br, &gp);
+                g.DrawPath(&pn, &gp);
+            } else {
+                HBRUSH btnBrush = CreateSolidBrush(fillCol);
+                HPEN btnPen = CreatePen(PS_SOLID, 1, borderCol);
+                HGDIOBJ ob = SelectObject(pDIS->hDC, btnBrush);
+                HGDIOBJ op = SelectObject(pDIS->hDC, btnPen);
+                RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 6, 6);
+                SelectObject(pDIS->hDC, ob);
+                SelectObject(pDIS->hDC, op);
+                DeleteGdiObjects(btnBrush, btnPen);
+            }
 
             SetBkMode(pDIS->hDC, TRANSPARENT);
             SetTextColor(pDIS->hDC, pressed ? RGB(255, 255, 255) : COLOR_TEXT);
@@ -3189,7 +3564,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             GetWindowTextA(pDIS->hwndItem, btnText, sizeof(btnText));
             const char* label = btnText;
             switch (pDIS->CtlID) {
-                case 1001: label = "Full Area (Reset)"; break;
+                case 1001: label = "Area Reset"; break;
                 case 1003: label = "Screen"; break;
                 case 1008: label = "Area"; break;
                 case 1010: case 1017: label = "Save"; break;
@@ -3203,10 +3578,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 default: break;
             }
             DrawTextA(pDIS->hDC, label, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-            SelectObject(pDIS->hDC, ob);
-            SelectObject(pDIS->hDC, op);
-            DeleteGdiObjects(btnBrush, btnPen);
             return TRUE;
         }
 
@@ -3216,9 +3587,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             const char* label = "";
             switch (pDIS->CtlID) {
                 case 1002: isChecked = g_lockRatio; label = "Ratio:"; break;
-                case 1004: isChecked = g_lockDrag; label = "Lock Area"; break;
-                case 1005: isChecked = g_clipArea; label = "Clip Area"; break;
-                case 1006: isChecked = g_penClick.load(std::memory_order_relaxed); label = "Pen Click"; break;
+                case 1004: isChecked = g_lockDrag; label = "Lock"; break;
+                case 1005: isChecked = g_clipArea; label = "Clip"; break;
+                case 1006: isChecked = g_penClick.load(std::memory_order_relaxed); label = "Pen"; break;
                 case 1007: isChecked = g_debugMode; label = "Debug Mode"; break;
                 case 1009: isChecked = g_antialiasing; label = "Soft Edges"; break;
                 case 1025: isChecked = g_extrapolation; label = "Extrapolate"; break;
@@ -3481,19 +3852,19 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
         SendMessage(hCboMon, CB_SETCURSEL, g_monitors.size(), 0);
     }
 
-    lblW = CreateWindowA("STATIC", "Width (mm):", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    lblW = CreateWindowA("STATIC", "W:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     hW = CreateWindowA("EDIT", FormatDouble(initialCfg.width_mm).c_str(), WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
 
-    lblH = CreateWindowA("STATIC", "Height (mm):", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    lblH = CreateWindowA("STATIC", "H:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     hH = CreateWindowA("EDIT", FormatDouble(initialCfg.height_mm).c_str(), WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
 
-    lblCX = CreateWindowA("STATIC", "Center X:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    lblCX = CreateWindowA("STATIC", "X:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     hCX = CreateWindowA("EDIT", FormatDouble(initialCfg.cx).c_str(), WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
 
-    lblCY = CreateWindowA("STATIC", "Center Y:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    lblCY = CreateWindowA("STATIC", "Y:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     hCY = CreateWindowA("EDIT", FormatDouble(initialCfg.cy).c_str(), WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
 
-    lblRot = CreateWindowA("STATIC", "Rotation:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
+    lblRot = CreateWindowA("STATIC", "R:", WS_VISIBLE | WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
     hRot = CreateWindowA("EDIT", FormatDouble(initialCfg.rotation_deg).c_str(), WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
 
     chkRatio = CreateWindowA("BUTTON", "Ratio:", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1002), NULL, NULL);
@@ -3501,10 +3872,10 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     btnAutoRatio = CreateWindowA("BUTTON", "Screen", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1003), NULL, NULL);
     btnArea = CreateWindowA("BUTTON", "Area", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1008), NULL, NULL);
 
-    chkLockDrag = CreateWindowA("BUTTON", "Lock Area", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1004), NULL, NULL);
-    chkClipArea = CreateWindowA("BUTTON", "Clip Area", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1005), NULL, NULL);
-    chkPenClick = CreateWindowA("BUTTON", "Pen Click", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1006), NULL, NULL);
-    btnReset = CreateWindowA("BUTTON", "Full Area (Reset)", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1001), NULL, NULL);
+    chkLockDrag = CreateWindowA("BUTTON", "Lock", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1004), NULL, NULL);
+    chkClipArea = CreateWindowA("BUTTON", "Clip", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1005), NULL, NULL);
+    chkPenClick = CreateWindowA("BUTTON", "Pen", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1006), NULL, NULL);
+    btnReset = CreateWindowA("BUTTON", "Area Reset", WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1001), NULL, NULL);
 
     // Tune subtab controls
     lblExtraLead = CreateWindowA("STATIC", "Extrapolate:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
@@ -3577,7 +3948,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("System"));
     SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Dark"));
     SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Light"));
-    int themeBaseSel = (g_themeBase == "Light" ? 2 : (g_themeBase == "Dark" ? 1 : 0));
+    int themeBaseSel = (_stricmp(g_themeBase.c_str(), "light") == 0 ? 2 : (_stricmp(g_themeBase.c_str(), "dark") == 0 ? 1 : 0));
     SendMessage(hCboBaseTheme, CB_SETCURSEL, themeBaseSel, 0);
 
     btnPickPalette = CreateWindowA("BUTTON", "Pick", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1016), NULL, NULL);
@@ -3587,6 +3958,35 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     // Misc tab controls
     btnHelp = CreateWindowA("BUTTON", "Help", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1043), NULL, NULL);
     chkUnlockLimits = CreateWindowA("BUTTON", "Unlock Limits", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1057), NULL, NULL);
+
+    // Subclass clickable buttons & checkboxes so clicks trigger strictly on press (never on release)
+    HWND clickButtons[] = {
+        btnTabMain, btnTabSettings, btnTabMisc,
+        btnSubTune, btnSubLook, btnSubTheme,
+        btnSavePreset, btnDelPreset,
+        chkRatio, btnAutoRatio, btnArea,
+        chkLockDrag, chkClipArea, chkPenClick, btnReset,
+        btnExtraDec, btnExtraInc,
+        btnSpinDec, btnSpinInc,
+        btnRatioPrecDec, btnRatioPrecInc,
+        btnOpacityDec, btnOpacityInc,
+        btnBlurDec, btnBlurInc,
+        chkAntiAlias, btnAreaOpacity,
+        chkOutline, btnOutlineOpacity,
+        btnSetBg, btnClearBg,
+        chkCopyBgImage, chkDeleteOldBg,
+        chkDebugMode,
+        btnPickPalette, btnSavePalette, btnDelPalette,
+        btnHelp, chkUnlockLimits
+    };
+    for (HWND btn : clickButtons) {
+        if (btn) {
+            if (!g_origClickBtnProc) {
+                g_origClickBtnProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(btn, GWLP_WNDPROC));
+            }
+            SetWindowLongPtrA(btn, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ClickOnPressSubclassProc));
+        }
+    }
 
     // Subclass draggable buttons
     HWND dragButtons[] = {
@@ -3645,6 +4045,21 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
 int RunUIMessageLoop() {
     MSG msg;
     while (GetMessage(&msg, NULL, 0, 0)) {
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+            const bool isCtrlV = (msg.wParam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && (GetKeyState(VK_MENU) & 0x8000) == 0);
+            const bool isShiftIns = (msg.wParam == VK_INSERT && (GetKeyState(VK_SHIFT) & 0x8000) != 0 && (GetKeyState(VK_CONTROL) & 0x8000) == 0);
+            if ((isCtrlV || isShiftIns) && btnSetBg && IsWindowVisible(btnSetBg)) {
+                HWND fg = GetForegroundWindow();
+                if (fg == g_hwnd) {
+                    POINT pt{};
+                    RECT btnRc{};
+                    if (GetCursorPos(&pt) && GetWindowRect(btnSetBg, &btnRc) && PtInRect(&btnRc, pt)) {
+                        PasteBgImageFromClipboard(g_hwnd);
+                        continue;
+                    }
+                }
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }

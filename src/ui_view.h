@@ -68,6 +68,7 @@ void ResetToFullArea();
 // Window & App lifecycle
 void UpdateAppFonts(int dpi);
 void RelayoutUI(HWND hwnd);
+void UpdateRatioRowLayout(HWND hwnd);
 void RestoreWindow(HWND hwnd);
 void ShutdownDriver();
 bool InitUI(HINSTANCE hInst, int nCmdShow);

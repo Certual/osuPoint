@@ -60,9 +60,15 @@ CliOptions ParseCommandLineArgs(const char* cmdLine) {
     if (size_t pos = cmd.find("--dump-reports"); pos != std::string_view::npos) {
         std::string_view sub = cmd.substr(pos + 14);
         while (!sub.empty() && sub.front() == ' ') sub.remove_prefix(1);
-        size_t end = sub.find(' ');
         if (!sub.empty()) {
-            opts.dump_reports_file = std::string(end == std::string_view::npos ? sub : sub.substr(0, end));
+            if (sub.front() == '"') {
+                sub.remove_prefix(1);
+                size_t endQuote = sub.find('"');
+                opts.dump_reports_file = std::string(endQuote == std::string_view::npos ? sub : sub.substr(0, endQuote));
+            } else {
+                size_t end = sub.find(' ');
+                opts.dump_reports_file = std::string(end == std::string_view::npos ? sub : sub.substr(0, end));
+            }
         }
     }
 

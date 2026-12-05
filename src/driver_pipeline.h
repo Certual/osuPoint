@@ -352,7 +352,10 @@ struct PrevPacketData {
 
 struct FilterParams {
     bool enabled = false;
+    bool anti_noise_enabled = false;
+    bool motion_filter_enabled = false;
     double min_cutoff = 70.0;
+    double motion_cutoff = 1000.0;
     double v_start = 15.0;
     double v_full = 65.0;
     double user_cutoff = 0.0;
@@ -360,8 +363,11 @@ struct FilterParams {
     double user_v_full = 0.0;
 };
 
-inline void ComputeFilterParams(int filterPercent, FilterParams& p) noexcept {
-    p.enabled = (filterPercent > 0);
+inline void ComputeFilterParams(int filterPercent, int motionFilterPercent, FilterParams& p) noexcept {
+    p.anti_noise_enabled = (filterPercent > 0);
+    p.motion_filter_enabled = (motionFilterPercent > 0);
+    p.enabled = p.anti_noise_enabled || p.motion_filter_enabled;
+
     if (filterPercent <= 0) {
         p.min_cutoff = 1000.0;
     } else if (filterPercent <= 100) {
@@ -370,11 +376,25 @@ inline void ComputeFilterParams(int filterPercent, FilterParams& p) noexcept {
         double f = static_cast<double>(filterPercent) * 0.01;
         p.min_cutoff = (std::max)(14.0 / std::sqrt(f), 3.0);
     }
+
+    if (motionFilterPercent <= 0) {
+        p.motion_cutoff = 1000.0;
+    } else if (motionFilterPercent <= 100) {
+        p.motion_cutoff = 120.0 - 0.90 * static_cast<double>(motionFilterPercent);
+    } else {
+        double f = static_cast<double>(motionFilterPercent) * 0.01;
+        p.motion_cutoff = (std::max)(30.0 / std::sqrt(f), 6.0);
+    }
+
     p.v_start = 15.0;
     p.v_full = 65.0;
     if (p.user_cutoff > 0.0) p.min_cutoff = p.user_cutoff;
     if (p.user_v_start > 0.0) p.v_start = p.user_v_start;
     if (p.user_v_full > 0.0) p.v_full = p.user_v_full;
+}
+
+inline void ComputeFilterParams(int filterPercent, FilterParams& p) noexcept {
+    ComputeFilterParams(filterPercent, 0, p);
 }
 
 inline double SmoothStep(double edge0, double edge1, double x) noexcept {
@@ -465,11 +485,17 @@ public:
         m_filteredDy = (1.0 - alpha_d) * m_filteredDy + alpha_d * dy;
         double speed = std::sqrt(m_filteredDx * m_filteredDx + m_filteredDy * m_filteredDy);
 
-        double cutoff = params.min_cutoff * 0.8;
-        if (cutoff < 12.0) cutoff = 12.0;
-        if (cutoff > 28.0) cutoff = 28.0;
+        double alpha_p = 1.0;
+        if (params.anti_noise_enabled) {
+            double cutoff = params.min_cutoff * 0.8;
+            if (cutoff < 12.0) cutoff = 12.0;
+            if (cutoff > 28.0) cutoff = 28.0;
+            alpha_p = ComputeAlpha(safe_dt, cutoff, 6.283185307179586);
+        }
 
-        double alpha_p = ComputeAlpha(safe_dt, cutoff, 6.283185307179586);
+        double alpha_m = params.motion_filter_enabled
+            ? ComputeAlpha(safe_dt, params.motion_cutoff, 6.283185307179586)
+            : 1.0;
 
         double motion_factor = SmoothStep(params.v_start, params.v_full, speed);
         if (m_warmupTicks > 0) {
@@ -477,7 +503,7 @@ public:
             motion_factor = 0.0;
         }
 
-        double effective_alpha = (1.0 - motion_factor) * alpha_p + motion_factor * 1.0;
+        double effective_alpha = (1.0 - motion_factor) * alpha_p + motion_factor * alpha_m;
         double x_filt = (1.0 - effective_alpha) * m_prevX + effective_alpha * rawX;
         double y_filt = (1.0 - effective_alpha) * m_prevY + effective_alpha * rawY;
         m_prevX = x_filt;

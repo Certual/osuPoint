@@ -765,12 +765,17 @@ static LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
     case WM_CREATE: {
         ctx = reinterpret_cast<PromptContext*>(GetWindowLongPtrA(hwnd, GWLP_USERDATA));
-        CreateWindowA("STATIC", ctx ? ctx->label : "Name:", WS_VISIBLE | WS_CHILD, 18, 16, 220, 18, hwnd, NULL, NULL, NULL);
-        HWND hEdit = CreateWindowA("EDIT", ctx ? ctx->name : "", WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL, 18, 38, 224, 24, hwnd, reinterpret_cast<HMENU>(201), NULL, NULL);
-        CreateWindowA("BUTTON", "Save", WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON, 98, 72, 68, 24, hwnd, reinterpret_cast<HMENU>(IDOK), NULL, NULL);
-        CreateWindowA("BUTTON", "Cancel", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON, 174, 72, 68, 24, hwnd, reinterpret_cast<HMENU>(IDCANCEL), NULL, NULL);
+        const double sc = g_uiScale;
+        auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
+        HWND hLbl = CreateWindowA("STATIC", ctx ? ctx->label : "Name:", WS_VISIBLE | WS_CHILD, S(18), S(16), S(220), S(18), hwnd, NULL, NULL, NULL);
+        HWND hEdit = CreateWindowA("EDIT", ctx ? ctx->name : "", WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL, S(18), S(38), S(224), S(24), hwnd, reinterpret_cast<HMENU>(201), NULL, NULL);
+        HWND hOk = CreateWindowA("BUTTON", "Save", WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON, S(98), S(72), S(68), S(24), hwnd, reinterpret_cast<HMENU>(IDOK), NULL, NULL);
+        HWND hCancel = CreateWindowA("BUTTON", "Cancel", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON, S(174), S(72), S(68), S(24), hwnd, reinterpret_cast<HMENU>(IDCANCEL), NULL, NULL);
         if (ctx && ctx->hFont) {
+            SendMessage(hLbl, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->hFont), TRUE);
             SendMessage(hEdit, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->hFont), TRUE);
+            SendMessage(hOk, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->hFont), TRUE);
+            SendMessage(hCancel, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->hFont), TRUE);
         }
         SendMessage(hEdit, EM_SETSEL, 0, -1);
         SetFocus(hEdit);
@@ -814,6 +819,24 @@ static LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     return DefWindowProcA(hwnd, msg, wParam, lParam);
 }
 
+static void ClampWindowRectToWorkArea(HWND hRef, int& x, int& y, int& w, int& h) noexcept {
+    RECT work = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    HMONITOR hMon = MonitorFromWindow(hRef ? hRef : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+    if (hMon) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoA(hMon, &mi)) {
+            work = mi.rcWork;
+        }
+    }
+    int workW = work.right - work.left;
+    int workH = work.bottom - work.top;
+    if (workW > 0 && w > workW) w = workW;
+    if (workH > 0 && h > workH) h = workH;
+    x = std::clamp(x, static_cast<int>(work.left), (std::max)(static_cast<int>(work.left), static_cast<int>(work.right) - w));
+    y = std::clamp(y, static_cast<int>(work.top), (std::max)(static_cast<int>(work.top), static_cast<int>(work.bottom) - h));
+}
+
 static std::string ShowPromptDialog(HWND hParent, const char* title, const char* label, const std::string& defaultName) {
     static bool registered = false;
     HINSTANCE hInst = GetModuleHandle(NULL);
@@ -835,12 +858,17 @@ static std::string ShowPromptDialog(HWND hParent, const char* title, const char*
     ctx.confirmed = false;
     ctx.hFont = g_hFont;
 
-    RECT parentRc;
-    GetWindowRect(hParent, &parentRc);
-    int pw = 270;
-    int ph = 145;
+    RECT parentRc{};
+    if (!hParent || !GetWindowRect(hParent, &parentRc)) {
+        parentRc = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    }
+    const double sc = g_uiScale;
+    auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
+    int pw = S(270);
+    int ph = S(145);
     int px = parentRc.left + ((parentRc.right - parentRc.left) - pw) / 2;
     int py = parentRc.top + ((parentRc.bottom - parentRc.top) - ph) / 2;
+    ClampWindowRectToWorkArea(hParent, px, py, pw, ph);
 
     HWND hPrompt = CreateWindowExA(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
         "osuPoint_PromptDialog", title,
@@ -1430,31 +1458,31 @@ static const char* s_manualEntries[] = {
     "Width / Height: Tablet active area dimensions in millimeters (mm).",
     "Center X / Center Y: Offset of the area center from tablet origin (mm).",
     "Rotation: Clockwise rotation angle in degrees (0 - 360).",
-    "Lock Aspect Ratio: Forces area height to maintain monitor aspect ratio.",
-    "Auto Aspect Ratio: Automatically calculates height based on current width.",
-    "Set to Full Area: Resets area dimensions to the maximum tablet surface.",
-    "Lock Drag: Prevents accidental dragging or resizing in the visual area preview.",
+    "Ratio: Forces area height to maintain monitor or custom aspect ratio.",
+    "Screen / Area: Auto-matches aspect ratio from monitor or current area.",
+    "Full Area (Reset): Resets area dimensions to the maximum tablet surface.",
+    "Lock Area: Prevents accidental dragging or resizing in the visual area preview.",
     "Clip Area: Clamps cursor coordinates strictly within the mapped area.",
-    "Pen Click Toggle: Enables or disables tablet pen tip click events.",
+    "Pen Click: Enables or disables tablet pen tip click events.",
     "",
     "--- PEN & MOUSE ---",
     "Soft Edges: Smooths pen cursor boundary transitions near area edges.",
     "Debug Mode: Renders real-time telemetry, raw input coords, and FPS counters.",
     "Outline Only: Disables solid area fills and renders modern thin borders.",
-    "Outline Opacity: Adjusts border opacity level (10% - 100%).",
-    "Area Opacity: Adjusts area interior fill opacity (10% - 100%).",
+    "Outline Opacity: Adjusts border opacity level.",
+    "Area Opacity: Adjusts area interior fill opacity.",
     "",
     "--- LATENCY & SMOOTHING ---",
-    "Extrapolate Lead: Predictive kinematic lead in mm to counter display latency.",
+    "Extrapolate: Predictive kinematic lead in mm to counter display latency.",
     "Anti-Noise: High-frequency jitter reduction filter (0% - 100%).",
     "Motion Filter: Dynamic adaptive smoothing curve for fast movements (0% - 100%).",
-    "Low Latency Spin: Multi-threaded high-priority spin-wait polling (0% - 100%).",
+    "Latency Spin: Multi-threaded high-priority spin-wait polling (0% - 100%).",
     "",
     "--- APPEARANCE & THEME ---",
-    "UI Style: Switch between Normal (Classic Solid) and Acrylic (Fluent Blur).",
+    "Style: Switch between Normal (Classic Solid) and Acrylic (Fluent Blur).",
     "Blur Type: Choose background blur algorithm: Gaussian, Mosaic, Radial, Acrylic.",
     "Theme: Select predefined palettes or create and save custom themes.",
-    "Card / Wallpaper Opacity & Blur: Fine-tune glass opacity and background blur.",
+    "Opacity & Blur: Fine-tune card opacity and background wallpaper blur.",
     "",
     "--- CONTROLS & UNLOCK LIMITS ---",
     "Unlock Limits: Removes safety clamping on area size, offsets, and filters.",
@@ -1463,8 +1491,48 @@ static const char* s_manualEntries[] = {
     nullptr
 };
 
+static int s_helpScrollY = 0;
+
+static int CalcHelpContentHeight(double sc) noexcept {
+    auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
+    int y = S(16);
+    const int lineHeight = S(18);
+    for (int i = 0; s_manualEntries[i] != nullptr; ++i) {
+        const char* line = s_manualEntries[i];
+        if (!line[0]) {
+            y += S(10);
+        } else if (line[0] == '-' && line[1] == '-' && line[2] == '-') {
+            y += S(22);
+        } else {
+            y += lineHeight;
+        }
+    }
+    return y + S(16);
+}
+
 LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_CREATE: {
+        s_helpScrollY = 0;
+        return 0;
+    }
+    case WM_ERASEBKGND: {
+        return 1;
+    }
+    case WM_MOUSEWHEEL: {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int clientH = rc.bottom - rc.top;
+        int contentH = CalcHelpContentHeight(g_uiScale);
+        int maxScroll = (std::max)(0, contentH - clientH);
+        if (maxScroll > 0) {
+            short zDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int step = static_cast<int>(std::round(36.0 * g_uiScale));
+            s_helpScrollY = std::clamp(s_helpScrollY - (zDelta / WHEEL_DELTA) * step, 0, maxScroll);
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
@@ -1487,7 +1555,7 @@ LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         const double sc = g_uiScale;
         auto S = [sc](int v) noexcept -> int { return static_cast<int>(std::round(v * sc)); };
         int x = S(20);
-        int y = S(16);
+        int y = S(16) - s_helpScrollY;
         int lineHeight = S(18);
 
         for (int i = 0; s_manualEntries[i] != nullptr; ++i) {
@@ -1526,6 +1594,7 @@ LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         break;
     }
     case WM_DESTROY: {
+        s_helpScrollY = 0;
         g_hHelpWnd = NULL;
         return 0;
     }
@@ -1535,6 +1604,15 @@ LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 void ShowHelpManual(HWND hParent) {
     if (g_hHelpWnd && IsWindow(g_hHelpWnd)) {
+        RECT helpRc;
+        if (GetWindowRect(g_hHelpWnd, &helpRc)) {
+            int x = helpRc.left;
+            int y = helpRc.top;
+            int w = helpRc.right - helpRc.left;
+            int h = helpRc.bottom - helpRc.top;
+            ClampWindowRectToWorkArea(g_hHelpWnd, x, y, w, h);
+            SetWindowPos(g_hHelpWnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         SetForegroundWindow(g_hHelpWnd);
         return;
     }
@@ -1555,18 +1633,24 @@ void ShowHelpManual(HWND hParent) {
     int w = S(580);
     int h = S(680);
 
-    RECT parentRc;
-    GetWindowRect(hParent, &parentRc);
+    RECT parentRc{};
+    if (hParent && GetWindowRect(hParent, &parentRc)) {
+        // Center on parent initially
+    } else {
+        parentRc = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    }
     int x = parentRc.left + ((parentRc.right - parentRc.left) - w) / 2;
     int y = parentRc.top + ((parentRc.bottom - parentRc.top) - h) / 2;
+    ClampWindowRectToWorkArea(hParent, x, y, w, h);
 
     g_hHelpWnd = CreateWindowExA(WS_EX_TOPMOST, "osuPoint_HelpWnd", "osu!Point - Manual",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
         x, y, w, h, hParent, NULL, hInst, NULL);
 
     if (g_hHelpWnd) {
         BOOL darkMode = !g_isLightTheme;
         DwmSetWindowAttribute(g_hHelpWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
+        ShowWindow(g_hHelpWnd, SW_SHOW);
     }
 }
 
@@ -2341,10 +2425,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_USER + 11) {
         if (g_nid.hWnd) {
+            std::string conf = GetConflictingDriverProcess();
             g_nid.uFlags |= NIF_INFO;
             g_nid.dwInfoFlags = NIIF_WARNING;
             strncpy_s(g_nid.szInfoTitle, sizeof(g_nid.szInfoTitle), "osu!Point Conflict", _TRUNCATE);
-            strncpy_s(g_nid.szInfo, sizeof(g_nid.szInfo), "CONFLICT: Close Wacom Driver / Use HidHide. Cursor will jerk!", _TRUNCATE);
+            if (!conf.empty()) {
+                snprintf(g_nid.szInfo, sizeof(g_nid.szInfo), "CONFLICT: Close %s or use HidHide. Cursor may jerk!", conf.c_str());
+            } else {
+                strncpy_s(g_nid.szInfo, sizeof(g_nid.szInfo), "CONFLICT: Native tablet driver detected. Close it or use HidHide!", _TRUNCATE);
+            }
             Shell_NotifyIconA(NIM_MODIFY, &g_nid);
             g_nid.uFlags &= ~NIF_INFO;
         }

@@ -26,7 +26,7 @@ if exist "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxi
 where cl.exe >nul 2>&1
 if errorlevel 1 (
     echo.
-    echo [ERROR] Visual Studio C++ x64 toolchain (cl.exe) not found.
+    echo [ERROR] Visual Studio C++ x64 toolchain cl.exe not found.
     echo [ERROR] Please install MSVC or run from Developer Command Prompt.
     exit /b 1
 )

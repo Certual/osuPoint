@@ -54,7 +54,7 @@ void LoadBackgroundImage(const std::string& path);
 void SwitchTab(int tabIndex);
 void SwitchSubTab(int subTabIndex);
 void ShowHelpManual(HWND hParent);
-void SetAcrylicBlur(HWND hwnd, bool enable, bool isDark);
+void SetAcrylicBlur(HWND hwnd, bool enable);
 LRESULT CALLBACK DragValSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK HelpWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 

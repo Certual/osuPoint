@@ -1376,7 +1376,7 @@ void InputDispatchThread(std::stop_token stoken) {
                         break;
                     }
                 }
-                if (localCfg.extrapolation || localCfg.filter_percent > 0 || localCfg.extrapolation_mm > 0.0) {
+                if (localCfg.extrapolation || localCfg.filter_percent > 0 || localCfg.motion_filter_percent > 0 || localCfg.extrapolation_mm > 0.0) {
                     const __m128d vfxSkip = _mm_set1_pd(static_cast<double>(out_sample.raw_x));
                     const __m128d vfySkip = _mm_set1_pd(static_cast<double>(out_sample.raw_y));
                     const __m128d voutSkip = FmaddPd(vfxSkip, vmx, FmaddPd(vfySkip, vmy, vmc));
@@ -1384,7 +1384,10 @@ void InputDispatchThread(std::stop_token stoken) {
                     const double skipY = _mm_cvtsd_f64(_mm_unpackhi_pd(voutSkip, voutSkip));
                     double dummyX = 0.0, dummyY = 0.0;
                     FilterParams extraSkip;
-                    ComputeFilterParams(localCfg.filter_percent, extraSkip);
+                    extraSkip.user_cutoff = g_mf_cutoff;
+                    extraSkip.user_v_start = g_mf_v_start;
+                    extraSkip.user_v_full = g_mf_v_full;
+                    ComputeFilterParams(localCfg.filter_percent, localCfg.motion_filter_percent, extraSkip);
                     extrapolator.Update(skipX, skipY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), extraSkip, localCfg.extrapolation_mm, dummyX, dummyY);
                 }
                 if (nextPkt->qpc > curNowQpc) {
@@ -1429,13 +1432,16 @@ void InputDispatchThread(std::stop_token stoken) {
         const bool isClipped = (localCfg.clip_area && isOutside);
         if (isClipped) [[unlikely]] {
             extrapolator.Reset();
-        } else if (localCfg.filter_percent > 0 || localCfg.extrapolation_mm > 0.0 || localCfg.extrapolation) {
+        } else if (localCfg.filter_percent > 0 || localCfg.motion_filter_percent > 0 || localCfg.extrapolation_mm > 0.0 || localCfg.extrapolation) {
             const double rawOutX = _mm_cvtsd_f64(vout);
             const double rawOutY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
             double extrapX = rawOutX;
             double extrapY = rawOutY;
             FilterParams fp;
-            ComputeFilterParams(localCfg.filter_percent, fp);
+            fp.user_cutoff = g_mf_cutoff;
+            fp.user_v_start = g_mf_v_start;
+            fp.user_v_full = g_mf_v_full;
+            ComputeFilterParams(localCfg.filter_percent, localCfg.motion_filter_percent, fp);
             extrapolator.Update(rawOutX, rawOutY, curNowQpc, static_cast<uint64_t>(g_qpcFreq.QuadPart), fp, localCfg.extrapolation_mm, extrapX, extrapY);
             vout = _mm_set_pd(extrapY, extrapX);
         } else {

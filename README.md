@@ -82,7 +82,7 @@ osuPoint.exe --list-devices          # List detected tablet HID interfaces, matc
 osuPoint.exe --probe                 # Dump HID descriptor capabilities and 50 raw packets to probe_dump.txt
 osuPoint.exe --calibrate             # Print live raw/normalized/screen coordinate min-max traces
 osuPoint.exe --dump-reports <file>   # Append raw incoming HID reports to a binary file
-osuPoint-dev.exe --selftest          # Run V1-V31 golden decode vectors, transform, and extrapolation tests
+osuPoint-dev.exe --selftest          # Run V1-V34 golden decode vectors, transform, and extrapolation tests
 ```
 
 # Adding Custom Tablets

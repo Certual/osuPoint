@@ -49,6 +49,9 @@ const std::vector<GoldenVector> test_vectors = {
     { "V29 - Huion Pen Lift 0x00 Reject",     { 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
     { "V30 - Artisul Zero-Frame Lift Reject", { 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
     { "V31 - VEIKK Invalid Status 0x00",      { 0x02, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, false, 0, 0, 0 },
+    { "V32 - Wacom CTL-671 Tip 0xF1",         { 0x02, 0xF1, 0x80, 0x26, 0xBD, 0x27, 0xB2, 0x00, 0x2D, 0x00 }, true, 9856, 10173, 178 },
+    { "V33 - Wacom CTL-671 Hover 0xF0",       { 0x02, 0xF0, 0x49, 0x27, 0x99, 0x1E, 0x00, 0x00, 0x07, 0x00 }, true, 10057, 7833, 0 },
+    { "V34 - Wacom CTL-671 Barrel 0xF2",      { 0x02, 0xF2, 0x95, 0x2B, 0x74, 0x18, 0x00, 0x00, 0x13, 0x00 }, true, 11157, 6260, 0 },
 };
 
 
@@ -56,7 +59,7 @@ const std::vector<GoldenVector> test_vectors = {
 static void RunTransformTests();
 static void RunExtrapolationTests();
 void RunSelfTest() {
-    ous_log(LogLevel::INFO, "SelfTst", "Running selftest with V1-V31 Reference Golden Vectors");
+    ous_log(LogLevel::INFO, "SelfTst", "Running selftest with V1-V34 Reference Golden Vectors");
     int passed = 0;
     for (const auto& v : test_vectors) {
         TabletSpec spec{};

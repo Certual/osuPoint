@@ -100,7 +100,14 @@ DecodeReason DecodeSample(const uint8_t* report, int reportSize, const RuntimeTa
             else if ((spec.report_id == 0x02 || spec.report_id == 0x10) && (report[0] == 0x10 || report[0] == 0x1E || report[0] == 0xC2 || report[0] == 0x82)) { valid = true; }
         }
         if (!valid) return DecodeReason::WrongReportId;
-        if (reportSize > 1 && ((report[1] & 0xF0) == 0xF0 || (report[1] & 0xF0) == 0xE0)) {
+        // Bamboo/One family (CTL-470/471/480/671/...): the high nibble of byte 1
+        // is 0xF for every valid pen frame (0xF0 hover, 0xF1 tip, 0xF2 side
+        // button, 0xF3 tip+side). Rejecting 0xE0/0xF0 as control packets here
+        // drops the entire in-range stream on those tablets.
+        const bool bambooStatusNibble = (spec.report_id == 0x02 && spec.coord_bits == 16 &&
+                                         spec.y_offset == 4 && spec.report_len <= 12);
+        if (!bambooStatusNibble && reportSize > 1 &&
+            ((report[1] & 0xF0) == 0xF0 || (report[1] & 0xF0) == 0xE0)) {
             return DecodeReason::ControlPacket;
         }
         const int xo = spec.x_offset;

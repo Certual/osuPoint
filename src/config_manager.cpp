@@ -18,7 +18,7 @@ std::string g_baseDir = "";
 
 bool g_lockRatio = false;
 std::string g_configRatio = "16:9";
-int g_ratioPrecision = 2;
+int g_ratioPrecision = 4;
 bool g_lockDrag = false;
 
 std::vector<AreaPreset> g_presets;
@@ -28,13 +28,13 @@ bool g_startWithWindows = false;
 bool g_uiOutline = true;
 bool g_extrapolation = false;
 double g_extrapolationTau = 2.5;
-double g_extrapolationMm = 2.5;
-int g_filterPercent = 25;
-int g_motionFilterPercent = 40;
+double g_extrapolationMm = 0.0;
+int g_filterPercent = 0;
+int g_motionFilterPercent = 0;
 double g_mf_cutoff = 0.0;
 double g_mf_v_start = 15.0;
 double g_mf_v_full = 65.0;
-int g_spinPercent = 100;
+int g_spinPercent = 0;
 bool g_unlockLimits = false;
 std::string g_activePalette = "amber";
 std::string g_themeBase = "dark";

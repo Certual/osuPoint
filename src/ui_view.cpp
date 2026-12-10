@@ -11,6 +11,7 @@ bool g_backingDirty = true;
 
 HFONT g_hFont = NULL;
 HFONT g_hFontSmall = NULL;
+HFONT g_hFontClassic = NULL;
 NOTIFYICONDATAA g_nid = { 0 };
 static HICON s_hCustomIcon = NULL;
 
@@ -245,11 +246,18 @@ static void RenderBackingBuffer(HWND hwnd) {
         COLORREF cardBorderCol = g_theme.cardBorder;
         Gdiplus::Pen cardPen(Gdiplus::Color(borderAlpha, GetRValue(cardBorderCol), GetGValue(cardBorderCol), GetBValue(cardBorderCol)), 1.0f);
 
+        const bool isClassicCards = (_stricmp(g_themeBase.c_str(), "classic") == 0);
         auto drawCard = [&](const RECT& cardRc) {
             float cx = static_cast<float>(cardRc.left);
             float cy = static_cast<float>(cardRc.top);
             float cw = static_cast<float>(cardRc.right - cardRc.left);
             float ch = static_cast<float>(cardRc.bottom - cardRc.top);
+            if (isClassicCards) {
+                // v0.1.0: sharp-cornered cards
+                g.FillRectangle(&cardBrush, cx, cy, cw, ch);
+                g.DrawRectangle(&cardPen, cx, cy, cw, ch);
+                return;
+            }
             float r = static_cast<float>(cardRad);
             float d = r * 2.0f;
             Gdiplus::GraphicsPath path;
@@ -272,8 +280,14 @@ static void RenderBackingBuffer(HWND hwnd) {
         HPEN borderPen = CreatePen(PS_SOLID, 1, borderCol);
         HGDIOBJ oldBrush = SelectObject(s_hBackingDC, g_hBrushCard);
         HGDIOBJ oldPen = SelectObject(s_hBackingDC, borderPen ? borderPen : g_hPenCardBorder);
-        RoundRect(s_hBackingDC, leftCardRc.left, leftCardRc.top, leftCardRc.right, leftCardRc.bottom, cardRad, cardRad);
-        RoundRect(s_hBackingDC, rightCardRc.left, rightCardRc.top, rightCardRc.right, rightCardRc.bottom, cardRad, cardRad);
+        if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+            // v0.1.0: sharp-cornered cards
+            Rectangle(s_hBackingDC, leftCardRc.left, leftCardRc.top, leftCardRc.right, leftCardRc.bottom);
+            Rectangle(s_hBackingDC, rightCardRc.left, rightCardRc.top, rightCardRc.right, rightCardRc.bottom);
+        } else {
+            RoundRect(s_hBackingDC, leftCardRc.left, leftCardRc.top, leftCardRc.right, leftCardRc.bottom, cardRad, cardRad);
+            RoundRect(s_hBackingDC, rightCardRc.left, rightCardRc.top, rightCardRc.right, rightCardRc.bottom, cardRad, cardRad);
+        }
         SelectObject(s_hBackingDC, oldPen);
         SelectObject(s_hBackingDC, oldBrush);
         if (borderPen) DeleteObject(borderPen);
@@ -1310,9 +1324,9 @@ static void DrawPreview(HDC hdc) {
         // by the bezel gap, muted white (v0.1.0 look)
         Gdiplus::Graphics gB(hdc);
         gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 210, 210, 220), 2.0f);
+        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 150, 150, 160), 2.0f);
         const float inset = 6.0f;   // small inward offset from the act corners
-        const float bracketL = 10.0f;
+        const float bracketL = 8.0f;
         const float bx2[2] = { act_left + inset, act_left + active_w - inset };
         const float by2[2] = { act_top + inset, act_top + active_h - inset };
         const float dxs[2] = { 1.0f, -1.0f };
@@ -1326,16 +1340,14 @@ static void DrawPreview(HDC hdc) {
                 gB.DrawLine(&bracketPen, cx0, cy0, cx0, cy0 + dys[iy] * bracketL);
             }
         }
-        // area size in mm, slightly offset from the bottom-right bracket
+        // area size in mm, raised to the bracket level, same muted color
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        const float brX = bx2[1] + dxs[1] * bracketL;
-        const float brY = by2[1] + dys[1] * bracketL;
-        RECT mmRc = { static_cast<int>(brX) - 170, static_cast<int>(brY) + 4,
-                      static_cast<int>(brX), static_cast<int>(brY) + 22 };
+        RECT mmRc = { static_cast<int>(bx2[1]) - 170, static_cast<int>(by2[1]) - 9,
+                      static_cast<int>(bx2[1]), static_cast<int>(by2[1]) + 9 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(210, 210, 220));
-        SelectObject(hdc, g_hFontSmall);
+        SetTextColor(hdc, RGB(150, 150, 160));
+        SelectObject(hdc, g_hFontClassic);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }
 }
@@ -1452,7 +1464,11 @@ static LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 HGDIOBJ oldBrush = SelectObject(memDC, hEditBg);
                 HGDIOBJ oldPen = SelectObject(memDC, hPen);
 
-                RoundRect(memDC, 0, 0, w, h, 6, 6);
+                if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+                    Rectangle(memDC, 0, 0, w, h);
+                } else {
+                    RoundRect(memDC, 0, 0, w, h, 6, 6);
+                }
 
                 SelectObject(memDC, oldBrush);
                 SelectObject(memDC, oldPen);
@@ -1535,7 +1551,11 @@ static LRESULT CALLBACK CboSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         HPEN borderPen = CreatePen(PS_SOLID, 1, hasFocus ? g_colorAccent : COLOR_BORDER);
         HGDIOBJ oldBrush = SelectObject(memDC, bgBrush);
         HGDIOBJ oldPen = SelectObject(memDC, borderPen);
-        RoundRect(memDC, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+        if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+            Rectangle(memDC, rc.left, rc.top, rc.right, rc.bottom);
+        } else {
+            RoundRect(memDC, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+        }
         SelectObject(memDC, oldBrush);
         SelectObject(memDC, oldPen);
         DeleteObject(bgBrush);
@@ -2119,6 +2139,14 @@ void UpdateAppFonts(int dpi) {
         g_hFontSmall = CreateFontA(hSmall, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+    }
+
+    // v0.1.0 font: Segoe UI 15px semibold - used by the Classic theme
+    g_hFontClassic = CreateFontA(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+    if (!g_hFontClassic) {
+        g_hFontClassic = g_hFont;
     }
 
     HWND uiControls[] = {
@@ -3634,7 +3662,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HPEN tabPen = CreatePen(PS_SOLID, 1, borderCol);
             HGDIOBJ ob = SelectObject(pDIS->hDC, tabBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, tabPen);
-            RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 4, 4);
+            if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+                Rectangle(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom);
+            } else {
+                RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 4, 4);
+            }
             if (isSelected) {
                 HPEN accPen = CreatePen(PS_SOLID, 2, g_colorAccent);
                 HGDIOBJ oldAcc = SelectObject(pDIS->hDC, accPen);
@@ -3646,7 +3678,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SetBkMode(pDIS->hDC, TRANSPARENT);
             COLORREF tabTextCol = isSelected ? COLOR_TEXT : (g_isLightTheme ? RGB(70, 70, 85) : RGB(190, 190, 205));
             SetTextColor(pDIS->hDC, tabTextCol);
-            SelectObject(pDIS->hDC, (_stricmp(g_themeBase.c_str(), "classic") == 0) ? g_hFont : (g_hFontSmall ? g_hFontSmall : g_hFont));
+            SelectObject(pDIS->hDC, (_stricmp(g_themeBase.c_str(), "classic") == 0) ? g_hFontClassic : (g_hFontSmall ? g_hFontSmall : g_hFont));
             const char* subLabel = (pDIS->CtlID == 1046) ? "Tune" : ((pDIS->CtlID == 1047) ? "Look" : "Theme");
             DrawTextA(pDIS->hDC, subLabel, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(pDIS->hDC, ob);
@@ -3714,7 +3746,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             SetBkMode(pDIS->hDC, TRANSPARENT);
             SetTextColor(pDIS->hDC, pressed ? RGB(255, 255, 255) : COLOR_TEXT);
-            SelectObject(pDIS->hDC, (pDIS->CtlID != 1001 && !isClassicBtn) ? g_hFontSmall : g_hFont);
+            SelectObject(pDIS->hDC, isClassicBtn ? g_hFontClassic : ((pDIS->CtlID != 1001) ? g_hFontSmall : g_hFont));
 
             char btnText[64] = "";
             GetWindowTextA(pDIS->hwndItem, btnText, sizeof(btnText));
@@ -3771,12 +3803,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             int boxY = (pDIS->rcItem.bottom - pDIS->rcItem.top - boxSize) / 2;
             RECT boxRc = { 0, boxY, boxSize, boxY + boxSize };
 
+            const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
             HBRUSH boxBg = CreateSolidBrush(isChecked ? g_colorAccent : COLOR_EDIT_BG);
-            HPEN boxPen = CreatePen(PS_SOLID, 1, isChecked ? g_colorAccent : COLOR_BORDER);
+            HPEN boxPen = CreatePen(PS_SOLID, 1, (!isClassicChk && isChecked) ? g_colorAccent : COLOR_BORDER);
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
-
-            const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
             if (isClassicChk) {
                 Rectangle(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
             } else {
@@ -3826,7 +3857,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             SetTextColor(pDIS->hDC, chkTextCol);
-            SelectObject(pDIS->hDC, g_hFont);
+            SelectObject(pDIS->hDC, isClassicChk ? g_hFontClassic : g_hFont);
             DrawTextA(pDIS->hDC, label, -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             return TRUE;
@@ -4169,7 +4200,11 @@ static void DrawPluginPush(const DRAWITEMSTRUCT* pDIS, const char* label) {
     HPEN pen = CreatePen(PS_SOLID, 1, pressed ? g_colorAccent : COLOR_BORDER);
     HGDIOBJ ob = SelectObject(hdc, bg);
     HGDIOBJ op = SelectObject(hdc, pen);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+    if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+        Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+    } else {
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+    }
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(bg);
@@ -4187,10 +4222,15 @@ static void DrawPluginCheckbox(const DRAWITEMSTRUCT* pDIS, bool checked, const c
     const int boxY = pDIS->rcItem.top + ((pDIS->rcItem.bottom - pDIS->rcItem.top) - box) / 2;
     RECT boxRc = { pDIS->rcItem.left, boxY, pDIS->rcItem.left + box, boxY + box };
     HBRUSH boxBg = CreateSolidBrush(checked ? g_colorAccent : COLOR_EDIT_BG);
-    HPEN boxPen = CreatePen(PS_SOLID, 1, checked ? g_colorAccent : COLOR_BORDER);
+    const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
+    HPEN boxPen = CreatePen(PS_SOLID, 1, (!isClassicChk && checked) ? g_colorAccent : COLOR_BORDER);
     HGDIOBJ ob = SelectObject(hdc, boxBg);
     HGDIOBJ op = SelectObject(hdc, boxPen);
-    RoundRect(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
+    if (isClassicChk) {
+        Rectangle(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
+    } else {
+        RoundRect(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
+    }
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(boxBg);
@@ -4399,7 +4439,11 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 HPEN pen = CreatePen(PS_SOLID, 1, sel ? g_colorAccent : COLOR_BORDER);
                 HGDIOBJ ob = SelectObject(pDIS->hDC, bg);
                 HGDIOBJ op = SelectObject(pDIS->hDC, pen);
-                RoundRect(pDIS->hDC, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+                if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+                    Rectangle(pDIS->hDC, rc.left, rc.top, rc.right, rc.bottom);
+                } else {
+                    RoundRect(pDIS->hDC, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+                }
                 SelectObject(pDIS->hDC, ob);
                 SelectObject(pDIS->hDC, op);
                 DeleteObject(bg);
@@ -4454,7 +4498,11 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             HPEN pen = CreatePen(PS_SOLID, 1, COLOR_BORDER);
             HGDIOBJ ob = SelectObject(hdc, bg);
             HGDIOBJ op = SelectObject(hdc, pen);
-            RoundRect(hdc, area.left, area.top, area.right, area.bottom, 6, 6);
+            if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+                Rectangle(hdc, area.left, area.top, area.right, area.bottom);
+            } else {
+                RoundRect(hdc, area.left, area.top, area.right, area.bottom, 6, 6);
+            }
             SelectObject(hdc, ob);
             SelectObject(hdc, op);
             DeleteObject(bg);

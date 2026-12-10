@@ -2233,7 +2233,9 @@ void UpdateAppFonts(int dpi) {
                              c == btnExtraVal || c == btnAntiNoiseVal || c == btnMotionFilterVal ||
                              c == btnSpinVal || c == btnRatioPrecVal || c == btnOpacityVal || c == btnBlurVal ||
                              c == btnOutlineOpacity || c == btnAreaOpacity);
-            SendMessage(c, WM_SETFONT, reinterpret_cast<WPARAM>(useSmall ? g_hFontSmall : g_hFont), TRUE);
+            bool classic = (_stricmp(g_themeBase.c_str(), "classic") == 0);
+            HFONT f = classic ? g_hFontClassic : (useSmall ? g_hFontSmall : g_hFont);
+            SendMessage(c, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
         }
     }
 }
@@ -3039,6 +3041,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_TIMER && wParam == 1) {
         CheckConfigFileReload();
+        static std::string s_lastFontBase;
+        if (_stricmp(s_lastFontBase.c_str(), g_themeBase.c_str()) != 0) {
+            s_lastFontBase = g_themeBase;
+            UpdateAppFonts(static_cast<int>(std::round(96.0 * g_uiScale)));
+        }
         CheckPointJitIpcUpdates();
         UpdateStatusText();
         return 0;
@@ -3295,6 +3302,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (sel >= 0) {
                 g_themeBase = (sel == 2 ? "Light" : (sel == 1 ? "Dark" : (sel == 3 ? "Classic" : "System")));
                 UpdateSystemAccentPalette();
+                UpdateAppFonts(static_cast<int>(std::round(96.0 * g_uiScale)));
                 SaveConfig();
                 TriggerBackingRedraw(hwnd);
             }
@@ -3851,7 +3859,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
             HBRUSH boxBg = CreateSolidBrush((isChecked && !isClassicChk) ? g_colorAccent : COLOR_EDIT_BG);
-            HPEN boxPen = CreatePen(PS_SOLID, 1, (!isClassicChk && isChecked) ? g_colorAccent : COLOR_BORDER);
+            HPEN boxPen = CreatePen(PS_SOLID, (isClassicChk && isChecked) ? 2 : 1, isChecked ? g_colorAccent : COLOR_BORDER);
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
             if (isClassicChk) {

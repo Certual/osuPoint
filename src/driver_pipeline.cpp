@@ -1020,6 +1020,9 @@ void InputDispatchThread(std::stop_token stoken) {
     bool resEmitInit = false;
     double resEmitX = 0.0, resEmitY = 0.0;
     uint64_t reconLastQpc = 0;
+    uint64_t resNextEmitQpc = 0;
+    double stageBaseX = 0.0, stageBaseY = 0.0, stageVx = 0.0, stageVy = 0.0;
+    uint64_t stageBaseQpc = 0;
     RuntimeTabletSpec localSpec = g_specStore.Load();
     uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
@@ -1601,6 +1604,11 @@ void InputDispatchThread(std::stop_token stoken) {
                     }
                     const double vx = (plX - resLastX) / dtMs; // px per ms
                     const double vy = (plY - resLastY) / dtMs;
+                    stageVx = vx;
+                    stageVy = vy;
+                    stageBaseX = plX;
+                    stageBaseY = plY;
+                    stageBaseQpc = curNowQpc;
                     double projX = plX;
                     double projY = plY;
                     // Maximize Frequency: project forward by prediction ratio of
@@ -1732,6 +1740,17 @@ void InputDispatchThread(std::stop_token stoken) {
         }
         lastPackedDxy = packedDxy;
 
+        // Frequency throttle: when the target rate is below the report rate,
+        // skip positional sends between emission ticks (button edges always send).
+        if (cachedPluginsActive && g_resamplerEnabled && g_resamplerMaxFreq) {
+            const int hz = static_cast<int>(g_resamplerFrequency < 1.0 ? 1.0 : g_resamplerFrequency);
+            const uint64_t emitIntv = static_cast<uint64_t>(g_qpcFreq.QuadPart / static_cast<uint64_t>(hz));
+            if (curNowQpc < resNextEmitQpc && !leftBtnEdge && !rightBtnEdge) {
+                continue;
+            }
+            resNextEmitQpc = curNowQpc + emitIntv;
+        }
+
         std::memcpy(&mouseInput.mi.dx, &packedDxy, sizeof(packedDxy));
 #ifndef MOUSEEVENTF_MOVE_NOCOALESCE
 #define MOUSEEVENTF_MOVE_NOCOALESCE 0x2000
@@ -1760,6 +1779,51 @@ void InputDispatchThread(std::stop_token stoken) {
             if (endQpc >= startQpc && g_qpcToUs > 0.0) {
                 uint64_t latUs = static_cast<uint64_t>((endQpc - startQpc) * g_qpcToUs);
                 g_latencyStats.Record(latUs);
+            }
+        }
+
+        // Temporal Resampler: emit predicted positions between reports up to
+        // the target Frequency, so the cursor updates above the tablet rate.
+        if (cachedPluginsActive && g_resamplerEnabled && g_resamplerMaxFreq &&
+            g_resamplerPredRatio > 0.0 && stageBaseQpc != 0) {
+            const int hz = static_cast<int>(g_resamplerFrequency < 1.0 ? 1.0 : g_resamplerFrequency);
+            uint64_t emitIntv = static_cast<uint64_t>(g_qpcFreq.QuadPart / static_cast<uint64_t>(hz));
+            if (emitIntv == 0) emitIntv = 1;
+            uint64_t tick = curNowQpc + emitIntv;
+            const double maxDx = g_resamplerFollowRadius * cachedUnitsPerMmX;
+            const double maxDy = g_resamplerFollowRadius * cachedUnitsPerMmY;
+            for (int k = 0; k < 64; ++k) {
+                for (;;) {
+                    LARGE_INTEGER q;
+                    QueryPerformanceCounter(&q);
+                    if (static_cast<uint64_t>(q.QuadPart) >= tick) break;
+                    _mm_pause();
+                }
+                const double elapsedMs = static_cast<double>(tick - stageBaseQpc) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
+                double ex = stageBaseX + stageVx * elapsedMs * g_resamplerPredRatio;
+                double ey = stageBaseY + stageVy * elapsedMs * g_resamplerPredRatio;
+                if (g_resamplerFollowRadius > 0.0) {
+                    if (ex > stageBaseX + maxDx) ex = stageBaseX + maxDx;
+                    if (ex < stageBaseX - maxDx) ex = stageBaseX - maxDx;
+                    if (ey > stageBaseY + maxDy) ey = stageBaseY + maxDy;
+                    if (ey < stageBaseY - maxDy) ey = stageBaseY - maxDy;
+                }
+                __m128d voutE = _mm_set_pd(ey, ex);
+                voutE = _mm_min_pd(_mm_max_pd(voutE, vZero), vMaxVal);
+                const uint64_t packedE = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_cvttpd_epi32(voutE)));
+                if (packedE != lastPackedDxy) {
+                    lastPackedDxy = packedE;
+                    std::memcpy(&mouseInput.mi.dx, &packedE, sizeof(packedE));
+                    mouseInput.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE;
+                    if (DirectSendInput(1, &mouseInput, sizeof(INPUT)) != 0 && g_debugMode) [[unlikely]] {
+                        g_sendInputsSent.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                tick += emitIntv;
+                if (g_packetRing.Peek()) break;   // new report ready - process it
+                LARGE_INTEGER q2;
+                QueryPerformanceCounter(&q2);
+                if (static_cast<uint64_t>(q2.QuadPart) > tick + emitIntv) break; // cannot keep up
             }
         }
     }

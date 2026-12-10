@@ -3780,6 +3780,7 @@ static HWND g_plRowLbl[5] = {}, g_plRowDec[5] = {}, g_plRowVal[5] = {}, g_plRowI
 static int g_plSelected = 0;
 static bool g_plCreated = false;
 static WNDPROC g_origPluginValProc = nullptr;
+static WNDPROC g_origPluginBtnProc = nullptr;
 
 static void UpdatePluginManagerTheme() {
     if (!g_hPluginWnd) return;
@@ -4117,6 +4118,21 @@ static LRESULT CALLBACK PluginValDragProc(HWND h, UINT msg, WPARAM wParam, LPARA
     return CallWindowProcA(g_origPluginValProc, h, msg, wParam, lParam);
 }
 
+// Click-on-press for popup buttons: fire WM_COMMAND on press, swallow release,
+// so rapid clicking never produces double-activation.
+static LRESULT CALLBACK PluginBtnProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_LBUTTONDOWN: {
+            const int id = GetDlgCtrlID(h);
+            SendMessageA(GetParent(h), WM_COMMAND, MAKEWPARAM(id, 0), reinterpret_cast<LPARAM>(h));
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            return 0;
+    }
+    return CallWindowProcA(g_origPluginBtnProc, h, msg, wParam, lParam);
+}
+
 static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_COMMAND: {
@@ -4355,6 +4371,22 @@ static void ShowPluginManager(HWND parent) {
                 g_origPluginValProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(g_plRowVal[i], GWLP_WNDPROC));
             }
             SetWindowLongPtrA(g_plRowVal[i], GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(PluginValDragProc));
+        }
+        // Click-on-press for steppers and checkboxes (no release-time double fire)
+        {
+            HWND clickBtns[13] = {
+                g_plRowDec[0], g_plRowInc[0], g_plRowDec[1], g_plRowInc[1],
+                g_plRowDec[2], g_plRowInc[2], g_plRowDec[3], g_plRowInc[3],
+                g_plRowDec[4], g_plRowInc[4],
+                g_plEnableChk, g_plMaxFreqChk, g_plLogStatsChk
+            };
+            for (HWND b : clickBtns) {
+                if (!b) continue;
+                if (!g_origPluginBtnProc) {
+                    g_origPluginBtnProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(b, GWLP_WNDPROC));
+                }
+                SetWindowLongPtrA(b, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(PluginBtnProc));
+            }
         }
 
         g_plCreated = true;

@@ -3863,10 +3863,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             if (isChecked) {
                 if (isClassicChk) {
-                    // retro style: inner filled square, 1px gap from the 2px border
+                    // retro style: inner filled square, 1px gap from the 2px border.
+                    // GDI Rectangle shifts the bottom/right border inward by 1px,
+                    // so the inner square uses a 1px larger inset on those sides.
                     int inset = 3;
                     RECT inner = { boxRc.left + inset, boxRc.top + inset,
-                                   boxRc.right - inset, boxRc.bottom - inset };
+                                   boxRc.right - inset - 1, boxRc.bottom - inset - 1 };
                     HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);
                     FillRect(pDIS->hDC, &inner, innerBrush);
                     DeleteObject(innerBrush);

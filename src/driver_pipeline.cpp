@@ -1007,6 +1007,14 @@ void InputDispatchThread(std::stop_token stoken) {
     FilterParams cachedFp{};
     double cachedUnitsPerMmX = 1.0;
     double cachedUnitsPerMmY = 1.0;
+    // Plugin Manager stage (Reconstructor / Temporal Resampler)
+    bool cachedPluginsActive = false;
+    bool reconInit = false;
+    double reconPrevX = 0.0, reconPrevY = 0.0;
+    bool resInit = false;
+    double resLastX = 0.0, resLastY = 0.0, resSmoothX = 0.0, resSmoothY = 0.0;
+    uint64_t resLastQpc = 0;
+    uint64_t resLastLogQpc = 0;
     RuntimeTabletSpec localSpec = g_specStore.Load();
     uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
@@ -1332,6 +1340,12 @@ void InputDispatchThread(std::stop_token stoken) {
             ComputeFilterParams(localCfg.filter_percent, localCfg.motion_filter_percent, cachedFp);
             cachedUnitsPerMmX = (localCfg.width_mm > 0.01) ? (localCfg.vscale[0] / localCfg.width_mm) : 1.0;
             cachedUnitsPerMmY = (localCfg.height_mm > 0.01) ? (localCfg.vscale[1] / localCfg.height_mm) : 1.0;
+            cachedPluginsActive = !g_pluginsBypass && (g_reconEnabled || g_resamplerEnabled);
+            if (!cachedPluginsActive) {
+                reconInit = false;
+                resInit = false;
+                resLastQpc = 0;
+            }
         }
 
         int32_t rx = out_sample.raw_x, ry = out_sample.raw_y;
@@ -1534,6 +1548,81 @@ void InputDispatchThread(std::stop_token stoken) {
         }
 
         vout = _mm_min_pd(_mm_max_pd(vout, vZero), vMaxVal);
+
+        // Plugin Manager stage: Reconstructor (reverse EMA) + Temporal Resampler.
+        // Single branch when disabled - zero overhead for the default path.
+        if (cachedPluginsActive) [[unlikely]] {
+            double plX = _mm_cvtsd_f64(vout);
+            double plY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
+
+            if (g_reconEnabled && g_reconEmaWeight < 0.999) {
+                const double w = g_reconEmaWeight;
+                if (!reconInit) {
+                    reconPrevX = plX;
+                    reconPrevY = plY;
+                    reconInit = true;
+                }
+                // x_t = (s_t - (1 - w) * s_{t-1}) / w  (reverse exponential moving average)
+                const double recX = (plX - (1.0 - w) * reconPrevX) / w;
+                const double recY = (plY - (1.0 - w) * reconPrevY) / w;
+                reconPrevX = plX;
+                reconPrevY = plY;
+                plX = recX;
+                plY = recY;
+            }
+
+            if (g_resamplerEnabled) {
+                if (!resInit || resLastQpc == 0) {
+                    resLastX = plX;
+                    resLastY = plY;
+                    resSmoothX = plX;
+                    resSmoothY = plY;
+                    resLastQpc = curNowQpc;
+                    resInit = true;
+                } else if (curNowQpc > resLastQpc) {
+                    const double dtMs = static_cast<double>(curNowQpc - resLastQpc) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
+                    const double vx = (plX - resLastX) / dtMs; // px per ms
+                    const double vy = (plY - resLastY) / dtMs;
+                    double projX = plX;
+                    double projY = plY;
+                    // Maximize Frequency: project forward by prediction ratio of
+                    // the report interval (equivalent of consuming the state
+                    // between tablet reports for higher-Hz displays).
+                    if (g_resamplerMaxFreq && g_resamplerPredRatio > 0.0) {
+                        projX += vx * g_resamplerPredRatio * dtMs;
+                        projY += vy * g_resamplerPredRatio * dtMs;
+                        if (g_resamplerFollowRadius > 0.0) {
+                            const double maxDx = g_resamplerFollowRadius * cachedUnitsPerMmX;
+                            const double maxDy = g_resamplerFollowRadius * cachedUnitsPerMmY;
+                            if (projX > plX + maxDx) projX = plX + maxDx;
+                            if (projX < plX - maxDx) projX = plX - maxDx;
+                            if (projY > plY + maxDy) projY = plY + maxDy;
+                            if (projY < plY - maxDy) projY = plY - maxDy;
+                        }
+                    }
+                    // Smoothing latency: hawku-style EMA time constant.
+                    if (g_resamplerLatencyMs > 0.0) {
+                        const double a = dtMs / (dtMs + g_resamplerLatencyMs);
+                        resSmoothX += a * (projX - resSmoothX);
+                        resSmoothY += a * (projY - resSmoothY);
+                        projX = resSmoothX;
+                        projY = resSmoothY;
+                    }
+                    if (g_resamplerLatencyMs <= 0.0) {
+                        resSmoothX = projX;
+                        resSmoothY = projY;
+                    }
+                    resLastX = plX;
+                    resLastY = plY;
+                    resLastQpc = curNowQpc;
+                    plX = projX;
+                    plY = projY;
+                    if (g_debugMode && resLastLogQpc == 0) resLastLogQpc = curNowQpc;
+                }
+            }
+
+            vout = _mm_set_pd(plY, plX);
+        }
 
         const __m128i vi = _mm_cvttpd_epi32(vout);
         const uint64_t packedDxy = static_cast<uint64_t>(_mm_cvtsi128_si64(vi));

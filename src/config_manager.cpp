@@ -25,6 +25,17 @@ std::vector<AreaPreset> g_presets;
 std::string g_activePresetName = "Default";
 bool g_antialiasing = true;
 bool g_startWithWindows = false;
+
+// Plugin Manager (Reconstructor / Temporal Resampler)
+bool g_pluginsBypass = false;
+bool g_reconEnabled = false;
+double g_reconEmaWeight = 0.5;
+bool g_resamplerEnabled = false;
+double g_resamplerPredRatio = 0.5;
+double g_resamplerFollowRadius = 0.0;
+double g_resamplerLatencyMs = 0.0;
+double g_resamplerReverseEma = 1.0;
+bool g_resamplerMaxFreq = true;
 bool g_uiOutline = true;
 bool g_extrapolation = false;
 double g_extrapolationTau = 2.5;
@@ -364,6 +375,15 @@ void SaveConfig() {
     f << "copy_bg_image=" << (g_copyBgImage ? 1 : 0) << "\n";
     f << "delete_old_bg_image=" << (g_deleteOldBgImage ? 1 : 0) << "\n";
     f << "start_with_windows=" << (g_startWithWindows ? 1 : 0) << "\n";
+    f << "plugins_bypass=" << (g_pluginsBypass ? 1 : 0) << "\n";
+    f << "reconstructor_enabled=" << (g_reconEnabled ? 1 : 0) << "\n";
+    f << "reconstructor_ema=" << FormatDouble(g_reconEmaWeight) << "\n";
+    f << "resampler_enabled=" << (g_resamplerEnabled ? 1 : 0) << "\n";
+    f << "resampler_prediction=" << FormatDouble(g_resamplerPredRatio) << "\n";
+    f << "resampler_radius=" << FormatDouble(g_resamplerFollowRadius) << "\n";
+    f << "resampler_latency=" << FormatDouble(g_resamplerLatencyMs) << "\n";
+    f << "resampler_reverse_ema=" << FormatDouble(g_resamplerReverseEma) << "\n";
+    f << "resampler_maxfreq=" << (g_resamplerMaxFreq ? 1 : 0) << "\n";
     if (!g_copiedBgImages.empty()) {
         f << "copied_bg_images=";
         for (size_t i = 0; i < g_copiedBgImages.size(); ++i) {
@@ -558,6 +578,15 @@ void LoadConfig() {
             else if (key == "antialiasing" || key == "aa") { g_antialiasing = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "ui_outline" || key == "outline") { g_uiOutline = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "start_with_windows" || key == "autostart") { g_startWithWindows = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "plugins_bypass" || key == "plugin_bypass") { g_pluginsBypass = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "reconstructor_enabled" || key == "reconstructor") { g_reconEnabled = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "reconstructor_ema" || key == "reconstructor_ema_weight") { g_reconEmaWeight = val; }
+            else if (key == "resampler_enabled" || key == "temporal_resampler") { g_resamplerEnabled = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "resampler_prediction" || key == "prediction_ratio") { g_resamplerPredRatio = val; }
+            else if (key == "resampler_radius" || key == "follow_radius") { g_resamplerFollowRadius = val; }
+            else if (key == "resampler_latency" || key == "smoothing_latency") { g_resamplerLatencyMs = val; }
+            else if (key == "resampler_reverse_ema" || key == "reverse_ema") { g_resamplerReverseEma = val; }
+            else if (key == "resampler_maxfreq" || key == "maximize_frequency") { g_resamplerMaxFreq = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "unlock_limits") { g_unlockLimits = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "extrapolation_mm" || key == "extrapolate_mm") {
                 g_extrapolationMm = val;

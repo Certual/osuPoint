@@ -63,6 +63,17 @@ extern std::string g_bgImagePath;
 extern bool g_copyBgImage;
 extern bool g_deleteOldBgImage;
 extern bool g_startWithWindows;
+
+// Plugin Manager (Reconstructor / Temporal Resampler)
+extern bool g_pluginsBypass;            // true = ignore all enabled plugins
+extern bool g_reconEnabled;             // Reconstructor (reverse EMA)
+extern double g_reconEmaWeight;         // 0.05..1.0, 1.0 = no effect
+extern bool g_resamplerEnabled;         // Temporal Resampler
+extern double g_resamplerPredRatio;     // 0.0..1.0
+extern double g_resamplerFollowRadius;  // mm, 0 = no clamp
+extern double g_resamplerLatencyMs;     // 0..100 ms
+extern double g_resamplerReverseEma;    // 0.05..1.0, 1.0 = no effect
+extern bool g_resamplerMaxFreq;         // maximize update frequency
 extern std::vector<std::string> g_copiedBgImages;
 extern int g_uiOpacity;
 extern int g_bgBlur;

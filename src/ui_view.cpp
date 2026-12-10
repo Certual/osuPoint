@@ -27,6 +27,10 @@ HWND chkPenClick = NULL;
 HWND chkAntiAlias = NULL;
 HWND chkDebugMode = NULL;
 HWND chkStartWin = NULL;
+HWND btnPluginManager = NULL;
+HWND chkPluginsBypass = NULL;
+
+static void ShowPluginManager(HWND parent);
 HWND chkOutline = NULL;
 HWND btnOutlineOpacity = NULL;
 HWND btnAreaOpacity = NULL;
@@ -2070,7 +2074,8 @@ void SwitchTab(int tabIndex) {
         lblAntiNoise, btnAntiNoiseVal,
         lblMotionFilter, btnMotionFilterVal,
         lblSpin, btnSpinVal,
-        lblRatioPrec, btnRatioPrecVal
+        lblRatioPrec, btnRatioPrecVal,
+        btnPluginManager, chkPluginsBypass
     };
 
     HWND lookControls[] = {
@@ -2235,6 +2240,8 @@ void RelayoutUI(HWND hwnd) {
         { btnSpinVal,       112, 164, 124, 22 },
         { lblRatioPrec,      18, 194,  88, 20 },
         { btnRatioPrecVal,  112, 192, 124, 22 },
+        { btnPluginManager,  18, 220, 136, 22 },
+        { chkPluginsBypass, 162, 220, 136, 22 },
 
         // [40..56] Look SubTab Controls
         { lblStyle,          18,  80,  44, 20 },
@@ -3182,6 +3189,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             InvalidateRect(hwnd, NULL, FALSE);
             SaveConfig();
         }
+        if (LOWORD(wParam) == 1074) {
+            ShowPluginManager(hwnd);
+        }
+        if (LOWORD(wParam) == 1075) {
+            g_pluginsBypass = !g_pluginsBypass;
+            if (chkPluginsBypass) InvalidateRect(chkPluginsBypass, NULL, FALSE);
+            InvalidateRect(hwnd, NULL, FALSE);
+            SaveConfig();
+        }
         if (LOWORD(wParam) == 1025) {
             g_extrapolation = !g_extrapolation;
             if (chkExtrapolate) InvalidateRect(chkExtrapolate, NULL, FALSE);
@@ -3528,7 +3544,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             pDIS->CtlID == 1022 || pDIS->CtlID == 1023 || pDIS->CtlID == 1024 ||
             pDIS->CtlID == 1026 || pDIS->CtlID == 1027 || pDIS->CtlID == 1028 ||
             pDIS->CtlID == 1029 || pDIS->CtlID == 1030 || pDIS->CtlID == 1031 ||
-            pDIS->CtlID == 1034 || pDIS->CtlID == 1035 || pDIS->CtlID == 1036 || pDIS->CtlID == 1043 || pDIS->CtlID == 1054 || pDIS->CtlID == 1055 || pDIS->CtlID == 1056 || pDIS->CtlID == 1069 || pDIS->CtlID == 1070 || pDIS->CtlID == 1071) {
+            pDIS->CtlID == 1034 || pDIS->CtlID == 1035 || pDIS->CtlID == 1036 || pDIS->CtlID == 1043 || pDIS->CtlID == 1054 || pDIS->CtlID == 1055 || pDIS->CtlID == 1056 || pDIS->CtlID == 1069 || pDIS->CtlID == 1070 || pDIS->CtlID == 1071 || pDIS->CtlID == 1074) {
 
             bool pressed = (pDIS->itemState & ODS_SELECTED) || (s_pressedCtrl == pDIS->hwndItem);
             COLORREF fillCol = pressed ? g_colorAccentPressed : COLOR_EDIT_BG;
@@ -3583,6 +3599,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1015: label = "X"; break;
                 case 1016: label = "Pick"; break;
                 case 1043: label = "Help"; break;
+                case 1074: label = "Plugin Manager"; break;
                 case 1019: case 1022: case 1026: case 1029: case 1034: case 1054: case 1069: label = "-"; break;
                 case 1021: case 1024: case 1028: case 1031: case 1036: case 1056: case 1071: label = "+"; break;
                 default: break;
@@ -3592,7 +3609,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         // Owner-drawn checkboxes
-        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064 || pDIS->CtlID == 1073) {
+        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064 || pDIS->CtlID == 1073 || pDIS->CtlID == 1075) {
             bool isChecked = false;
             const char* label = "";
             switch (pDIS->CtlID) {
@@ -3610,6 +3627,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1058: isChecked = (g_uiOutlineOpacity != 0); label = "Outline Opacity"; break;
                 case 1064: isChecked = (g_uiAreaOpacity != 0); label = "Area Opacity"; break;
                 case 1073: isChecked = g_startWithWindows; label = "Start Win"; break;
+                case 1075: isChecked = g_pluginsBypass; label = "Bypass"; break;
                 default: break;
             }
 
@@ -3743,6 +3761,157 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     return DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
+// ---------------------------------------------------------------------------
+// Plugin Manager popup (Reconstructor / Temporal Resampler)
+// ---------------------------------------------------------------------------
+static HWND g_hPluginWnd = NULL;
+static HWND g_plReconChk = NULL, g_plReconDec = NULL, g_plReconVal = NULL, g_plReconInc = NULL;
+static HWND g_plResChk = NULL, g_plResChkMaxFreq = NULL;
+static HWND g_plPredDec = NULL, g_plPredVal = NULL, g_plPredInc = NULL;
+static HWND g_plRadDec = NULL, g_plRadVal = NULL, g_plRadInc = NULL;
+static HWND g_plLatDec = NULL, g_plLatVal = NULL, g_plLatInc = NULL;
+static HWND g_plREmaDec = NULL, g_plREmaVal = NULL, g_plREmaInc = NULL;
+static bool g_plCreated = false;
+
+// control IDs inside the popup
+enum {
+    PL_RECON_CHK = 2001, PL_RECON_DEC = 2002, PL_RECON_VAL = 2003, PL_RECON_INC = 2004,
+    PL_RES_CHK = 2005, PL_PRED_DEC = 2006, PL_PRED_VAL = 2007, PL_PRED_INC = 2008,
+    PL_RAD_DEC = 2009, PL_RAD_VAL = 2010, PL_RAD_INC = 2011,
+    PL_LAT_DEC = 2012, PL_LAT_VAL = 2013, PL_LAT_INC = 2014,
+    PL_REMA_DEC = 2015, PL_REMA_VAL = 2016, PL_REMA_INC = 2017,
+    PL_RES_MAXFREQ_CHK = 2018
+};
+
+static double ClampD(double v, double lo, double hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+static void UpdatePluginManagerLabels() {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.2f", g_reconEmaWeight);
+    SetWindowTextA(g_plReconVal, buf);
+    snprintf(buf, sizeof(buf), "%.2f", g_resamplerPredRatio);
+    SetWindowTextA(g_plPredVal, buf);
+    snprintf(buf, sizeof(buf), "%.1f mm", g_resamplerFollowRadius);
+    SetWindowTextA(g_plRadVal, buf);
+    snprintf(buf, sizeof(buf), "%.0f ms", g_resamplerLatencyMs);
+    SetWindowTextA(g_plLatVal, buf);
+    snprintf(buf, sizeof(buf), "%.2f", g_resamplerReverseEma);
+    SetWindowTextA(g_plREmaVal, buf);
+}
+
+static void PluginAdjust(int id, bool increment) {
+    switch (id) {
+        case PL_RECON_DEC: case PL_RECON_INC:
+            g_reconEmaWeight = ClampD(g_reconEmaWeight + (increment ? 0.05 : -0.05), 0.05, 1.0);
+            break;
+        case PL_PRED_DEC: case PL_PRED_INC:
+            g_resamplerPredRatio = ClampD(g_resamplerPredRatio + (increment ? 0.05 : -0.05), 0.0, 1.0);
+            break;
+        case PL_RAD_DEC: case PL_RAD_INC:
+            g_resamplerFollowRadius = ClampD(g_resamplerFollowRadius + (increment ? 0.5 : -0.5), 0.0, 50.0);
+            break;
+        case PL_LAT_DEC: case PL_LAT_INC:
+            g_resamplerLatencyMs = ClampD(g_resamplerLatencyMs + (increment ? 1.0 : -1.0), 0.0, 100.0);
+            break;
+        case PL_REMA_DEC: case PL_REMA_INC:
+            g_resamplerReverseEma = ClampD(g_resamplerReverseEma + (increment ? 0.05 : -0.05), 0.05, 1.0);
+            break;
+    }
+}
+
+static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_COMMAND: {
+            const int id = LOWORD(wParam);
+            const bool inc = (id == PL_RECON_INC || id == PL_PRED_INC || id == PL_RAD_INC ||
+                              id == PL_LAT_INC || id == PL_REMA_INC);
+            PluginAdjust(id, inc);
+            if (id == PL_RECON_CHK) g_reconEnabled = (SendMessageA(g_plReconChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            if (id == PL_RES_CHK) g_resamplerEnabled = (SendMessageA(g_plResChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            if (id == PL_RES_MAXFREQ_CHK) g_resamplerMaxFreq = (SendMessageA(g_plResChkMaxFreq, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            UpdatePluginManagerLabels();
+            SaveConfig();
+            return 0;
+        }
+        case WM_CLOSE:
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static void ShowPluginManager(HWND parent) {
+    if (!g_plCreated) {
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = PluginWndProc;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = g_hBrushBg;
+        wc.lpszClassName = "osuPoint_Plugins";
+        RegisterClassA(&wc);
+
+        RECT rc = { 0, 0, 340, 268 };
+        AdjustWindowRect(&rc, WS_CAPTION | WS_SYSMENU, FALSE);
+        g_hPluginWnd = CreateWindowA("osuPoint_Plugins", "osu!Point - Plugin Manager",
+            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
+            rc.right - rc.left, rc.bottom - rc.top, parent, NULL, wc.hInstance, NULL);
+
+        auto mkChk = [&](int id, const char* label, int x, int y, int w) {
+            HWND h = CreateWindowA("BUTTON", label, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                x, y, w, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(id), NULL, NULL);
+            SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+            return h;
+        };
+        auto mkLbl = [&](const char* label, int x, int y) {
+            HWND h = CreateWindowA("STATIC", label, WS_CHILD | WS_VISIBLE, x, y + 3, 110, 18, g_hPluginWnd, NULL, NULL, NULL);
+            SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+        };
+
+        g_plReconChk = mkChk(PL_RECON_CHK, "Reconstructor (anti-hardware-smoothing)", 12, 10, 310);
+        mkLbl("EMA Weight:", 12, 36);
+        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 34, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RECON_DEC)), NULL, NULL);
+        g_plReconVal = CreateWindowA("BUTTON", "0.50", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 34, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RECON_VAL)), NULL, NULL);
+        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 34, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RECON_INC)), NULL, NULL);
+
+        g_plResChk = mkChk(PL_RES_CHK, "Temporal Resampler", 12, 66, 310);
+        mkLbl("Prediction Ratio:", 12, 92);
+        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 90, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_PRED_DEC)), NULL, NULL);
+        g_plPredVal = CreateWindowA("BUTTON", "0.50", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 90, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_PRED_VAL)), NULL, NULL);
+        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 90, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_PRED_INC)), NULL, NULL);
+        mkLbl("Follow Radius:", 12, 118);
+        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 116, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RAD_DEC)), NULL, NULL);
+        g_plRadVal = CreateWindowA("BUTTON", "0.0 mm", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 116, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RAD_VAL)), NULL, NULL);
+        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 116, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RAD_INC)), NULL, NULL);
+        mkLbl("Smoothing Latency:", 12, 144);
+        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 142, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_LAT_DEC)), NULL, NULL);
+        g_plLatVal = CreateWindowA("BUTTON", "0 ms", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 142, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_LAT_VAL)), NULL, NULL);
+        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 142, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_LAT_INC)), NULL, NULL);
+        mkLbl("Reverse EMA:", 12, 170);
+        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 168, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_REMA_DEC)), NULL, NULL);
+        g_plREmaVal = CreateWindowA("BUTTON", "1.00", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 168, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_REMA_VAL)), NULL, NULL);
+        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 168, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_REMA_INC)), NULL, NULL);
+        g_plResChkMaxFreq = mkChk(PL_RES_MAXFREQ_CHK, "Maximize Frequency", 12, 196, 180);
+
+        // apply font to value buttons
+        HWND valBtns[] = { g_plReconVal, g_plPredVal, g_plRadVal, g_plLatVal, g_plREmaVal };
+        for (HWND h : valBtns) SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+        SendMessageA(g_plReconChk, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+        SendMessageA(g_plResChk, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+        SendMessageA(g_plResChkMaxFreq, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+
+        g_plCreated = true;
+    }
+
+    SendMessageA(g_plReconChk, BM_SETCHECK, g_reconEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(g_plResChk, BM_SETCHECK, g_resamplerEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(g_plResChkMaxFreq, BM_SETCHECK, g_resamplerMaxFreq ? BST_CHECKED : BST_UNCHECKED, 0);
+    UpdatePluginManagerLabels();
+    ShowWindow(g_hPluginWnd, SW_SHOW);
+    SetForegroundWindow(g_hPluginWnd);
 }
 
 bool InitUI(HINSTANCE hInst, int nCmdShow) {
@@ -3948,6 +4117,8 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     chkDeleteOldBg = CreateWindowA("BUTTON", "Delete Old", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1033), NULL, NULL);
     chkDebugMode = CreateWindowA("BUTTON", "Debug Mode", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1007), NULL, NULL);
     chkStartWin = CreateWindowA("BUTTON", "Start Win", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1073), NULL, NULL);
+    btnPluginManager = CreateWindowA("BUTTON", "Plugin Manager", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1074), NULL, NULL);
+    chkPluginsBypass = CreateWindowA("BUTTON", "Bypass Plugins", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1075), NULL, NULL);
 
     // Theme subtab controls
     lblPalette = CreateWindowA("STATIC", "Theme:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
@@ -3978,6 +4149,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
         btnSavePreset, btnDelPreset,
         chkRatio, btnAutoRatio, btnArea,
         chkLockDrag, chkClipArea, chkPenClick, btnReset,
+        chkStartWin, btnPluginManager, chkPluginsBypass,
         btnExtraDec, btnExtraInc,
         btnSpinDec, btnSpinInc,
         btnRatioPrecDec, btnRatioPrecInc,

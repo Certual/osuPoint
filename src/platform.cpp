@@ -726,11 +726,16 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, line);
 
-        snprintf(line, sizeof(line), "Filters:  Speed=%5.1fmm/s | AN=%d%% MF=%d%% (a=%.2f) | Lead=%.2fmm | Dedup=%.0f%%",
-            t.penSpeedMmS, t.filterPercent, t.motionFilterPercent, t.filterAlpha, t.extrapLeadMm, t.dedupPct);
+        char plg[32] = "off";
+        if (g_pluginsBypass) snprintf(plg, sizeof(plg), "bypass");
+        else if (g_reconEnabled && g_resamplerEnabled) snprintf(plg, sizeof(plg), "R+T:%.0fHz", g_resamplerFrequency);
+        else if (g_reconEnabled) snprintf(plg, sizeof(plg), "R:%.2f", g_reconEmaWeight);
+        else if (g_resamplerEnabled) snprintf(plg, sizeof(plg), "T:%.0fHz", g_resamplerFrequency);
+        snprintf(line, sizeof(line), "Filters:  Speed=%5.1fmm/s | AN=%d%% MF=%d%% (a=%.2f) | Lead=%.2fmm | Dedup=%.0f%% | Plg=%s",
+            t.penSpeedMmS, t.filterPercent, t.motionFilterPercent, t.filterAlpha, t.extrapLeadMm, t.dedupPct, plg);
         if (CountVisibleColumns(line) > maxCols) {
-            snprintf(line, sizeof(line), "Filters:  %.1fmm/s AN:%d%% MF:%d%% a:%.2f Lead:%.2fmm Dedup:%.0f%%",
-                t.penSpeedMmS, t.filterPercent, t.motionFilterPercent, t.filterAlpha, t.extrapLeadMm, t.dedupPct);
+            snprintf(line, sizeof(line), "Filters:  %.1fmm/s AN:%d%% MF:%d%% a:%.2f Lead:%.2fmm Dedup:%.0f%% Plg:%s",
+                t.penSpeedMmS, t.filterPercent, t.motionFilterPercent, t.filterAlpha, t.extrapLeadMm, t.dedupPct, plg);
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 10, maxCols, line);
 

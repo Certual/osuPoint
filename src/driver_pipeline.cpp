@@ -1638,13 +1638,11 @@ void InputDispatchThread(std::stop_token stoken) {
 
                 // Emission position: t is the elapsed time since the newest
                 // report in report intervals (1.0 right on the report);
-                // Maximize Frequency wires the report arrival to an immediate
-                // predicted update by shifting t forward by Prediction Ratio.
-                // OTD clamps t to 3.
+                // Prediction Ratio shifts t forward (hawku-style: 1.0 == no
+                // added latency). OTD clamps t to 3.
                 double t = 1.0 + (resRpsAvg > 1.0
                     ? static_cast<double>(curNowQpc - resCurQpc) * resRpsAvg / 1000.0
-                    : 0.0);
-                if (g_resamplerMaxFreq) t += g_resamplerPredRatio;
+                    : 0.0) + g_resamplerPredRatio;
                 t = (t < 0.0) ? 0.0 : ((t > 3.0) ? 3.0 : t);
                 plX = resPrevSx + (resCurSx - resPrevSx) * t;
                 plY = resPrevSy + (resCurSy - resPrevSy) * t;
@@ -1776,10 +1774,11 @@ void InputDispatchThread(std::stop_token stoken) {
                 }
                 // t = elapsed time since the newest report, in report intervals;
                 // 1.0 right on the report, > 1 extrapolates between reports.
+                // Prediction Ratio shifts t forward (hawku-style: 1.0 == no
+                // added latency). OTD clamps t to 3.
                 double t = 1.0 + (resRpsAvg > 1.0
                     ? static_cast<double>(tick - resCurQpc) * resRpsAvg / 1000.0
-                    : 0.0);
-                if (g_resamplerMaxFreq) t += g_resamplerPredRatio;
+                    : 0.0) + g_resamplerPredRatio;
                 t = (t < 0.0) ? 0.0 : ((t > 3.0) ? 3.0 : t);
                 double ex = resPrevSx + (resCurSx - resPrevSx) * t;
                 double ey = resPrevSy + (resCurSy - resPrevSy) * t;

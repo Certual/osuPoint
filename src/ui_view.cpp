@@ -4635,7 +4635,10 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     int winWidth = winRc.right - winRc.left;
     int winHeight = winRc.bottom - winRc.top;
 
-    g_hwnd = CreateWindowA("osuPoint_Driver", "osu!Point",
+    // WS_EX_COMPOSITED: parent and all children paint into one offscreen
+    // buffer and hit the screen as a single frame - no staggered per-control
+    // repaints during theme animation or rapid field updates.
+    g_hwnd = CreateWindowExA(WS_EX_COMPOSITED, "osuPoint_Driver", "osu!Point",
         winStyle, CW_USEDEFAULT, CW_USEDEFAULT, winWidth, winHeight,
         NULL, NULL, hInst, NULL);
     if (!g_hwnd) return false;

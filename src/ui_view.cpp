@@ -3731,7 +3731,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SetBkMode(pDIS->hDC, TRANSPARENT);
             COLORREF tabTextCol = isSelected ? COLOR_TEXT : (g_isLightTheme ? RGB(70, 70, 85) : RGB(190, 190, 205));
             SetTextColor(pDIS->hDC, tabTextCol);
-            SelectObject(pDIS->hDC, (_stricmp(g_themeBase.c_str(), "classic") == 0) ? g_hFontClassic : (g_hFontSmall ? g_hFontSmall : g_hFont));
+            SelectObject(pDIS->hDC, (g_hFontSmall ? g_hFontSmall : g_hFont));
             const char* subLabel = (pDIS->CtlID == 1046) ? "Tune" : ((pDIS->CtlID == 1047) ? "Look" : "Theme");
             DrawTextA(pDIS->hDC, subLabel, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(pDIS->hDC, ob);
@@ -3861,7 +3861,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
             }
 
-            if (isChecked && !isClassicChk) {
+            if (isChecked) {
                 HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
                 HGDIOBJ oldWhitePen = SelectObject(pDIS->hDC, whitePen);
                 int bx = boxRc.left;
@@ -3904,7 +3904,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             SetTextColor(pDIS->hDC, chkTextCol);
-            SelectObject(pDIS->hDC, isClassicChk ? g_hFontClassic : g_hFont);
+            SelectObject(pDIS->hDC, g_hFont);
             DrawTextA(pDIS->hDC, label, -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             return TRUE;

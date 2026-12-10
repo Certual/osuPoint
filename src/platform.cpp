@@ -1,6 +1,7 @@
 #include "platform.h"
 #include "config_manager.h"
 #include "tablet_spec.h"
+#include "log.h"
 #include <io.h>
 #include <fcntl.h>
 
@@ -718,10 +719,10 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 8, maxCols, line);
 
-        snprintf(line, sizeof(line), "Timing:   lat p50=%uus p99=%uus max=%uus | jit: \xC2\xB1%uus | intv=%u/%u/%uus | Err:%lu",
+        snprintf(line, sizeof(line), "Timing:   lat p50=%uus p99=%uus max=%uus | jit: +/-%uus | intv=%u/%u/%uus | Err:%lu",
             t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.intvMinUs, t.intvAvgUs, t.intvMaxUs, t.lastErr);
         if (CountVisibleColumns(line) > maxCols) {
-            snprintf(line, sizeof(line), "Timing:   lat %u/%u/%uus | jit:\xC2\xB1%uus | dt:%u/%u/%uus | E:%lu",
+            snprintf(line, sizeof(line), "Timing:   lat %u/%u/%uus | jit:+/-%uus | dt:%u/%u/%uus | E:%lu",
                 t.lat_p50, t.lat_p99, t.lat_max, t.jit, t.intvMinUs, t.intvAvgUs, t.intvMaxUs, t.lastErr);
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 9, maxCols, line);
@@ -791,6 +792,23 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
     fwrite(buf, 1, static_cast<size_t>(len), stdout);
     fflush(stdout);
     ConsoleUnlock();
+
+    // File snapshot for community debugging (ANSI escapes stripped).
+    if (g_debugMode) {
+        char clean[2048];
+        size_t out = 0;
+        for (size_t i = 0; i < static_cast<size_t>(len) && out + 1 < sizeof(clean); ++i) {
+            const char c = buf[i];
+            if (c == '\x1b' && i + 1 < static_cast<size_t>(len) && buf[i + 1] == '[') {
+                i += 2; // CSI: skip parameter bytes until the final byte (@-~)
+                while (i < static_cast<size_t>(len) && !(buf[i] >= '@' && buf[i] <= '~')) ++i;
+                continue;
+            }
+            clean[out++] = c;
+        }
+        clean[out] = '\0';
+        ous_log_file("Telemetry", "%s", clean);
+    }
 }
 
 void InitPinnedConsoleHeader() noexcept {

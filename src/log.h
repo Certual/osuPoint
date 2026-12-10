@@ -14,3 +14,6 @@ enum class LogLevel : uint8_t {
 };
 
 void ous_log(LogLevel level, const char* tag, const char* fmt, ...);
+
+// Writes only to the debug file (no console output). No-op unless debug mode is on.
+void ous_log_file(const char* tag, const char* fmt, ...);

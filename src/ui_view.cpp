@@ -2370,16 +2370,16 @@ void UpdateStatusText() noexcept {
 
             double pjitNs = GetPointJitLastNs();
             if (IsPointJitActive() && pjitNs > 0.0) {
-                snprintf(title, sizeof(title), "%s [PointJIT %.0fns] | %.0f Hz (EP%d) | lat:%uus | jit:\xC2\xB1%uus",
+                snprintf(title, sizeof(title), "%s [PointJIT %.0fns] | %.0f Hz (EP%d) | lat:%uus | jit:+/-%uus",
                          g_spec.name.c_str(), pjitNs, s_hzEma, bestEp, lat_p50, jit);
             } else if (IsPointJitActive()) {
-                snprintf(title, sizeof(title), "%s [PointJIT] | %.0f Hz (EP%d) | lat:%uus | jit:\xC2\xB1%uus",
+                snprintf(title, sizeof(title), "%s [PointJIT] | %.0f Hz (EP%d) | lat:%uus | jit:+/-%uus",
                          g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, jit);
             } else {
-                snprintf(title, sizeof(title), "%s | %.0f Hz (EP%d) | lat:%uus/%uus | jit:\xC2\xB1%uus | ok:%.1fk rej:%llu | err:%lu",
+                snprintf(title, sizeof(title), "%s | %.0f Hz (EP%d) | lat:%uus/%uus | jit:+/-%uus | ok:%.1fk rej:%llu | err:%lu",
                          g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, lat_p99, jit, w_ok / 1000.0, w_rej, lastErr);
             }
-            snprintf(tip, sizeof(tip), "%s | %.0f Hz (EP%d) | lat:%uus | jit:\xC2\xB1%uus | ok:%.1fk",
+            snprintf(tip, sizeof(tip), "%s | %.0f Hz (EP%d) | lat:%uus | jit:+/-%uus | ok:%.1fk",
                      g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, jit, w_ok / 1000.0);
         } else {
             if (IsPointJitActive()) {
@@ -2399,7 +2399,7 @@ void UpdateStatusText() noexcept {
                  
         if (g_debugMode) {
             char conTitle[256];
-            snprintf(conTitle, sizeof(conTitle), "osu!Point Debug - %s | %.0f Hz (EP%d) | Lat: %uus | Jit: \xC2\xB1%uus | Ok: %.1fk",
+            snprintf(conTitle, sizeof(conTitle), "osu!Point Debug - %s | %.0f Hz (EP%d) | Lat: %uus | Jit: +/-%uus | Ok: %.1fk",
                      g_spec.name.c_str(), s_hzEma, bestEp, lat_p50, jit, w_ok / 1000.0);
             SetConsoleTitleA(conTitle);
 

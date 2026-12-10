@@ -497,14 +497,11 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
         g_specStore.Store(g_spec.ToRuntimeSpec());
         if (g_debugMode) {
             InitPinnedConsoleHeader();
-            ConsoleLock();
-            printf("[DEBUG] Selected tablet: %s (VID: 0x%04X, PID: 0x%04X, Score: %d)\n",
+            ous_log(LogLevel::DEBUG, "DEBUG", "Selected tablet: %s (VID: 0x%04X, PID: 0x%04X, Score: %d)",
                    g_spec.name.c_str(), g_spec.vid, g_spec.pid, bestTotal);
-            printf("[DEBUG] Physical area: (%.2f x %.2f mm), Max coords: (%d, %d), Bits: %d, ReportID: 0x%02X\n",
+            ous_log(LogLevel::DEBUG, "DEBUG", "Physical area: (%.2f x %.2f mm), Max coords: (%d, %d), Bits: %d, ReportID: 0x%02X",
                    g_spec.phys_w, g_spec.phys_h, g_spec.max_x, g_spec.max_y, g_spec.coord_bits, g_spec.report_id);
-            printf("[DEBUG] Primary path: %s\n", bestPath.c_str());
-            fflush(stdout);
-            ConsoleUnlock();
+            ous_log(LogLevel::DEBUG, "DEBUG", "Primary path: %s", bestPath.c_str());
         }
         resultPaths.push_back(bestPath);
         if (!VendorID::IsWacom(bestSpec.vid)) {
@@ -739,8 +736,7 @@ void ReaderThread(std::stop_token stoken) {
                 if (hDev == INVALID_HANDLE_VALUE) {
                     if (g_debugMode) {
                         DWORD err = GetLastError();
-                        printf("[DEBUG] Failed to open endpoint %zu (err %lu): %s\n", i, err, devPaths[i].c_str());
-                        fflush(stdout);
+                        ous_log(LogLevel::DEBUG, "DEBUG", "Failed to open endpoint %zu (err %lu): %s", i, err, devPaths[i].c_str());
                     }
                     continue;
                 }

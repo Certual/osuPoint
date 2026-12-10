@@ -350,21 +350,25 @@ static void AdjustWindowRectForDpi(LPRECT prc, DWORD style, int dpi) noexcept {
     }
 }
 
-static void TriggerBackingRedraw(HWND hwnd) {
-    // Only the parent background changes here (opacity/backing pixels).
-    // Children keep their own pixels; invalidating them on every step made
-    // each control repaint at its own time - the staggered/tearing effect.
-    if (s_isDraggingVal) {
-        // Dragging a value field: skip the config write and the synchronous
-        // full redraw per step; WM_LBUTTONUP does one final heavy pass.
-        g_backingDirty = true;
-        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_NOCHILDREN | RDW_NOERASE);
-        return;
+// WM_SETREDRAW batching: painting of the whole window tree is suppressed
+// while theme tokens / backing pixels change, then one synchronous repaint
+// paints parent and children in a single pass - no staggered child frames.
+static void SetTreeRedraw(HWND hwnd, BOOL on) {
+    SendMessageA(hwnd, WM_SETREDRAW, on, 0);
+    HWND h = GetWindow(hwnd, GW_CHILD);
+    while (h) {
+        SendMessageA(h, WM_SETREDRAW, on, 0);
+        h = GetWindow(h, GW_HWNDNEXT);
     }
-    SaveConfig();
+}
+
+static void TriggerBackingRedraw(HWND hwnd) {
+    SetTreeRedraw(hwnd, FALSE);
+    if (!s_isDraggingVal) SaveConfig();
     RenderBackingBuffer(hwnd);
-    RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_NOCHILDREN | RDW_NOERASE);
-    UpdatePluginManagerTheme();
+    SetTreeRedraw(hwnd, TRUE);
+    RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
+    if (!s_isDraggingVal) UpdatePluginManagerTheme();
 }
 
 void UpdateValues() {
@@ -3931,6 +3935,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         UINT el = GetTickCount() - s_themeAnimStart;
         double p = (std::min)(1.0, static_cast<double>(el) / THEME_ANIM_MS);
         p = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p); // ease-out cubic
+        SetTreeRedraw(hwnd, FALSE);
         COLORREF* cur = reinterpret_cast<COLORREF*>(&g_theme);
         const COLORREF* from = reinterpret_cast<const COLORREF*>(&s_themeFrom);
         const COLORREF* to = reinterpret_cast<const COLORREF*>(&s_themeTo);
@@ -3955,6 +3960,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_hBrushPreviewBezel = CreateSolidBrush(g_theme.previewBezel);
         g_hBrushPreviewActive = CreateSolidBrush(g_theme.previewActive);
         g_backingDirty = true;
+        SetTreeRedraw(hwnd, TRUE);
         RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         if (p >= 1.0) {
             // Animation done: exact target colors, timer killed - zero overhead
@@ -3967,9 +3973,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     if (msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_SETTINGCHANGE) {
+        SetTreeRedraw(hwnd, FALSE);
         UpdateSystemAccentPalette();
         RefreshPaletteCombo();
         g_backingDirty = true;
+        SetTreeRedraw(hwnd, TRUE);
         RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         return 0;
     }

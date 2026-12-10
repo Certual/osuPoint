@@ -1016,6 +1016,9 @@ void InputDispatchThread(std::stop_token stoken) {
     double resLastX = 0.0, resLastY = 0.0, resSmoothX = 0.0, resSmoothY = 0.0;
     uint64_t resLastQpc = 0;
     uint64_t resLastLogQpc = 0;
+    uint64_t resLastEmitQpc = 0;
+    bool resEmitInit = false;
+    double resEmitX = 0.0, resEmitY = 0.0;
     RuntimeTabletSpec localSpec = g_specStore.Load();
     uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
@@ -1606,6 +1609,22 @@ void InputDispatchThread(std::stop_token stoken) {
                             if (projY > plY + maxDy) projY = plY + maxDy;
                             if (projY < plY - maxDy) projY = plY - maxDy;
                         }
+                        // Frequency: throttle projected updates to the target rate.
+                        const int hz = static_cast<int>(g_resamplerFrequency);
+                        if (hz > 0) {
+                            const uint64_t emitIntv = static_cast<uint64_t>(g_qpcFreq.QuadPart / hz);
+                            if (!resEmitInit || curNowQpc - resLastEmitQpc >= emitIntv) {
+                                resEmitX = projX;
+                                resEmitY = projY;
+                                resLastEmitQpc = curNowQpc;
+                                resEmitInit = true;
+                            } else {
+                                projX = resEmitX;
+                                projY = resEmitY;
+                            }
+                        }
+                    } else {
+                        resEmitInit = false;
                     }
                     // Smoothing latency: hawku-style EMA time constant.
                     if (g_resamplerLatencyMs > 0.0) {

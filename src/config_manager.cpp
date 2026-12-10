@@ -37,6 +37,7 @@ double g_resamplerLatencyMs = 0.0;
 double g_resamplerReverseEma = 1.0;
 bool g_resamplerMaxFreq = true;
 bool g_resamplerLogStats = false;
+double g_resamplerFrequency = 1000.0;
 bool g_uiOutline = true;
 bool g_extrapolation = false;
 double g_extrapolationTau = 2.5;
@@ -386,6 +387,7 @@ void SaveConfig() {
     f << "resampler_reverse_ema=" << FormatDouble(g_resamplerReverseEma) << "\n";
     f << "resampler_maxfreq=" << (g_resamplerMaxFreq ? 1 : 0) << "\n";
     f << "resampler_logstats=" << (g_resamplerLogStats ? 1 : 0) << "\n";
+    f << "resampler_frequency=" << FormatDouble(g_resamplerFrequency) << "\n";
     if (!g_copiedBgImages.empty()) {
         f << "copied_bg_images=";
         for (size_t i = 0; i < g_copiedBgImages.size(); ++i) {
@@ -590,6 +592,7 @@ void LoadConfig() {
             else if (key == "resampler_reverse_ema" || key == "reverse_ema") { g_resamplerReverseEma = val; }
             else if (key == "resampler_maxfreq" || key == "maximize_frequency") { g_resamplerMaxFreq = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "resampler_logstats" || key == "log_stats") { g_resamplerLogStats = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "resampler_frequency" || key == "frequency") { g_resamplerFrequency = std::clamp(val, 50.0, 1000.0); }
             else if (key == "unlock_limits") { g_unlockLimits = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "extrapolation_mm" || key == "extrapolate_mm") {
                 g_extrapolationMm = val;

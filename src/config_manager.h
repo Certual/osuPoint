@@ -75,6 +75,7 @@ extern double g_resamplerLatencyMs;     // 0..100 ms
 extern double g_resamplerReverseEma;    // 0.05..1.0, 1.0 = no effect
 extern bool g_resamplerMaxFreq;         // maximize update frequency
 extern bool g_resamplerLogStats;        // log interval/latency stats (debug console)
+extern double g_resamplerFrequency;     // target output rate, Hz (50..1000)
 extern std::vector<std::string> g_copiedBgImages;
 extern int g_uiOpacity;
 extern int g_bgBlur;

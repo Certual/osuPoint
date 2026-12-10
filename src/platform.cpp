@@ -382,7 +382,11 @@ bool IsWindowsAppsLightTheme() noexcept {
 
 void UpdateSystemAccentPalette() noexcept {
     const ThemeTokens oldTheme = g_theme;
-    if (_stricmp(g_themeBase.c_str(), "light") == 0) {
+    const bool isClassic = (_stricmp(g_themeBase.c_str(), "classic") == 0);
+    if (isClassic) {
+        g_isLightTheme = false;
+    }
+    else if (_stricmp(g_themeBase.c_str(), "light") == 0) {
         g_isLightTheme = true;
     }
     else if (_stricmp(g_themeBase.c_str(), "dark") == 0) {
@@ -392,7 +396,22 @@ void UpdateSystemAccentPalette() noexcept {
         g_isLightTheme = IsWindowsAppsLightTheme();
     }
 
-    if (g_isLightTheme) {
+    if (isClassic) {
+        // "Classic": the original v0.1.0 look - dark slate + osu! Pink accent
+        g_theme.bg            = RGB(20, 20, 24);
+        g_theme.cardBg        = RGB(28, 28, 34);
+        g_theme.cardBorder    = RGB(55, 55, 68);
+        g_theme.editBg        = RGB(36, 36, 44);
+        g_theme.border        = RGB(55, 55, 68);
+        g_theme.text          = RGB(230, 230, 235);
+        g_theme.textMuted     = RGB(140, 140, 155);
+        g_theme.btnBg         = RGB(38, 38, 48);
+        g_theme.btnHover      = RGB(52, 52, 66);
+        g_theme.previewBezel  = RGB(24, 24, 30);
+        g_theme.previewActive = RGB(16, 16, 20);
+        g_theme.previewGrid   = RGB(34, 34, 42);
+    }
+    else if (g_isLightTheme) {
         g_theme.bg            = RGB(243, 243, 248);
         g_theme.cardBg        = RGB(255, 255, 255);
         g_theme.cardBorder    = RGB(222, 222, 230);
@@ -452,6 +471,8 @@ void UpdateSystemAccentPalette() noexcept {
     if (!foundCustom) {
         chosenColor = GetWindowsSystemAccentColor();
     }
+    // Classic: always the original osu! Pink accent
+    if (isClassic) chosenColor = RGB(255, 102, 170);
     g_colorAccent = chosenColor;
 
     BYTE r = GetRValue(g_colorAccent);

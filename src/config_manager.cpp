@@ -639,7 +639,7 @@ void LoadConfig() {
             }
             else if (key == "theme" || key == "theme_base" || key == "base_theme") {
                 std::string tb = ToLower(Trim(valStr));
-                if (tb == "dark" || tb == "light" || tb == "system") {
+                if (tb == "dark" || tb == "light" || tb == "system" || tb == "classic") {
                     g_themeBase = tb;
                     has_theme_base = true;
                 }
@@ -757,7 +757,7 @@ void LoadConfig() {
         RefreshPaletteCombo();
         RefreshPresetCombo();
         if (hCboBaseTheme) {
-            int baseSel = (_stricmp(g_themeBase.c_str(), "light") == 0 ? 2 : (_stricmp(g_themeBase.c_str(), "dark") == 0 ? 1 : 0));
+            int baseSel = (_stricmp(g_themeBase.c_str(), "light") == 0 ? 2 : (_stricmp(g_themeBase.c_str(), "dark") == 0 ? 1 : (_stricmp(g_themeBase.c_str(), "classic") == 0 ? 3 : 0)));
             SendMessage(hCboBaseTheme, CB_SETCURSEL, baseSel, 0);
         }
         if (hCboStyle) SendMessage(hCboStyle, CB_SETCURSEL, g_uiStyle, 0);

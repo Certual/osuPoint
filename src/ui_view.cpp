@@ -3145,7 +3145,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (HIWORD(wParam) == CBN_SELCHANGE && reinterpret_cast<HWND>(lParam) == hCboBaseTheme) {
             int sel = static_cast<int>(SendMessage(hCboBaseTheme, CB_GETCURSEL, 0, 0));
             if (sel >= 0) {
-                g_themeBase = (sel == 2 ? "Light" : (sel == 1 ? "Dark" : "System"));
+                g_themeBase = (sel == 2 ? "Light" : (sel == 1 ? "Dark" : (sel == 3 ? "Classic" : "System")));
                 UpdateSystemAccentPalette();
                 SaveConfig();
                 TriggerBackingRedraw(hwnd);
@@ -4719,7 +4719,8 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("System"));
     SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Dark"));
     SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Light"));
-    int themeBaseSel = (_stricmp(g_themeBase.c_str(), "light") == 0 ? 2 : (_stricmp(g_themeBase.c_str(), "dark") == 0 ? 1 : 0));
+    SendMessageA(hCboBaseTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Classic"));
+    int themeBaseSel = (_stricmp(g_themeBase.c_str(), "light") == 0 ? 2 : (_stricmp(g_themeBase.c_str(), "dark") == 0 ? 1 : (_stricmp(g_themeBase.c_str(), "classic") == 0 ? 3 : 0)));
     SendMessage(hCboBaseTheme, CB_SETCURSEL, themeBaseSel, 0);
 
     btnPickPalette = CreateWindowA("BUTTON", "Pick", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1016), NULL, NULL);

@@ -1306,34 +1306,35 @@ static void DrawPreview(HDC hdc) {
     }
 
     if (isClassic) {
-        // square corner brackets on the preview panel corners
+        // square corner brackets framing the preview panel, offset outward
+        // by the bezel gap, muted white (v0.1.0 look)
         Gdiplus::Graphics gB(hdc);
         gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
-        const float bracketL = 10.0f;
-        const float px[2] = { static_cast<float>(body_x), static_cast<float>(body_x + body_w) };
-        const float py[2] = { static_cast<float>(body_y), static_cast<float>(body_y + body_h) };
+        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 210, 210, 220), 2.0f);
+        const float gap = static_cast<float>(scaled_bezel);
+        const float bracketL = gap + 8.0f;
+        const float bx2[2] = { body_x - gap, body_x + body_w + gap };
+        const float by2[2] = { body_y - gap, body_y + body_h + gap };
         const float dxs[2] = { 1.0f, -1.0f };
         const float dys[2] = { 1.0f, -1.0f };
         for (int ix = 0; ix < 2; ++ix) {
             for (int iy = 0; iy < 2; ++iy) {
-                gB.DrawLine(&bracketPen, px[ix], py[iy], px[ix] + dxs[ix] * bracketL, py[iy]);
-                gB.DrawLine(&bracketPen, px[ix], py[iy], px[ix], py[iy] + dys[iy] * bracketL);
+                const float cx0 = bx2[ix];
+                const float cy0 = by2[iy];
+                // arms extend toward the panel corner
+                gB.DrawLine(&bracketPen, cx0, cy0, cx0 + dxs[ix] * bracketL, cy0);
+                gB.DrawLine(&bracketPen, cx0, cy0, cx0, cy0 + dys[iy] * bracketL);
             }
         }
-        // area size in mm at the bottom-right of the area
-        float bMinX = gfPts[0].X, bMaxX = gfPts[0].X, bMaxY = gfPts[0].Y;
-        for (int i = 1; i < 4; ++i) {
-            bMinX = (std::min)(bMinX, gfPts[i].X);
-            bMaxX = (std::max)(bMaxX, gfPts[i].X);
-            bMaxY = (std::max)(bMaxY, gfPts[i].Y);
-        }
+        // area size in mm, slightly offset from the bottom-right bracket
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(bMaxX) - 160, static_cast<int>(bMaxY) + 6,
-                      static_cast<int>(bMaxX), static_cast<int>(bMaxY) + 24 };
+        RECT mmRc = { static_cast<int>(body_x + body_w + gap) - 170,
+                      static_cast<int>(body_y + body_h + gap) + 4,
+                      static_cast<int>(body_x + body_w + gap),
+                      static_cast<int>(body_y + body_h + gap) + 22 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(255, 255, 255));
+        SetTextColor(hdc, RGB(210, 210, 220));
         SelectObject(hdc, g_hFontSmall);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }
@@ -3597,7 +3598,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HPEN tabPen = CreatePen(PS_SOLID, 1, borderCol);
             HGDIOBJ ob = SelectObject(pDIS->hDC, tabBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, tabPen);
-            RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 6, 6);
+            if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+                Rectangle(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom);
+            } else {
+                RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom, 6, 6);
+            }
             if (isSelected) {
                 HPEN accPen = CreatePen(PS_SOLID, 2, g_colorAccent);
                 HGDIOBJ oldAcc = SelectObject(pDIS->hDC, accPen);
@@ -3641,7 +3646,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SetBkMode(pDIS->hDC, TRANSPARENT);
             COLORREF tabTextCol = isSelected ? COLOR_TEXT : (g_isLightTheme ? RGB(70, 70, 85) : RGB(190, 190, 205));
             SetTextColor(pDIS->hDC, tabTextCol);
-            SelectObject(pDIS->hDC, g_hFontSmall ? g_hFontSmall : g_hFont);
+            SelectObject(pDIS->hDC, (_stricmp(g_themeBase.c_str(), "classic") == 0) ? g_hFont : (g_hFontSmall ? g_hFontSmall : g_hFont));
             const char* subLabel = (pDIS->CtlID == 1046) ? "Tune" : ((pDIS->CtlID == 1047) ? "Look" : "Theme");
             DrawTextA(pDIS->hDC, subLabel, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(pDIS->hDC, ob);

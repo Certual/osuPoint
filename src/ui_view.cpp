@@ -12,6 +12,7 @@ bool g_backingDirty = true;
 HFONT g_hFont = NULL;
 HFONT g_hFontSmall = NULL;
 HFONT g_hFontClassic = NULL;
+HFONT g_hFontTiny = NULL;
 NOTIFYICONDATAA g_nid = { 0 };
 static HICON s_hCustomIcon = NULL;
 
@@ -1324,7 +1325,7 @@ static void DrawPreview(HDC hdc) {
         // by the bezel gap, muted white (v0.1.0 look)
         Gdiplus::Graphics gB(hdc);
         gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 150, 150, 160), 1.0f);
+        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 100, 100, 110), 1.0f);
         const float inset = 6.0f;   // small inward offset from the act corners
         const float bracketL = 8.0f;
         const float bx2[2] = { act_left + inset, act_left + active_w - inset };
@@ -1343,11 +1344,11 @@ static void DrawPreview(HDC hdc) {
         // area size in mm, raised to the bracket level, same muted color
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(bx2[1]) - 176, static_cast<int>(by2[1]) - 13,
-                      static_cast<int>(bx2[1]) - 6, static_cast<int>(by2[1]) + 1 };
+        RECT mmRc = { static_cast<int>(bx2[1]) - 160, static_cast<int>(by2[1]) - 20,
+                      static_cast<int>(bx2[1]) - 6, static_cast<int>(by2[1]) - 6 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(150, 150, 160));
-        SelectObject(hdc, g_hFontSmall);
+        SetTextColor(hdc, RGB(100, 100, 110));
+        SelectObject(hdc, g_hFontTiny);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }
 }
@@ -2147,6 +2148,14 @@ void UpdateAppFonts(int dpi) {
         DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
     if (!g_hFontClassic) {
         g_hFontClassic = g_hFont;
+    }
+
+    // tiny 8pt font for the mm label under the preview
+    g_hFontTiny = CreateFontA(-MulDiv(8, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+    if (!g_hFontTiny) {
+        g_hFontTiny = g_hFontSmall;
     }
 
     HWND uiControls[] = {

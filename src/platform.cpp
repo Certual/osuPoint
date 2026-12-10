@@ -404,7 +404,7 @@ void UpdateSystemAccentPalette() noexcept {
         g_theme.editBg        = RGB(36, 36, 44);
         g_theme.border        = RGB(55, 55, 68);
         g_theme.text          = RGB(230, 230, 235);
-        g_theme.textMuted     = RGB(150, 150, 160);
+        g_theme.textMuted     = RGB(100, 100, 110);
         g_theme.btnBg         = RGB(38, 38, 48);
         g_theme.btnHover      = RGB(52, 52, 66);
         g_theme.previewBezel  = RGB(24, 24, 30);

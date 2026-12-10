@@ -1219,47 +1219,29 @@ static void DrawPreview(HDC hdc) {
         const int ssH = maxY - minY;
         bool ssDone = false;
         if (ssW > 0 && ssH > 0 && ssW * ssH < 4000000) {
-            BITMAPINFO bi {};
-            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bi.bmiHeader.biWidth = ssW * 2;
-            bi.bmiHeader.biHeight = -(ssH * 2);
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            HDC memDc = CreateCompatibleDC(hdc);
-            HBITMAP bmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-            if (memDc && bmp && bits) {
-                std::memset(bits, 0, static_cast<size_t>(ssW) * 2 * ssH * 2 * 4);
-                HGDIOBJ oldBm = SelectObject(memDc, bmp);
-                {
-                    Gdiplus::Graphics g2(memDc);
-                    g2.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-                    g2.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-                    g2.ScaleTransform(2.0f, 2.0f);
-                    g2.TranslateTransform(static_cast<float>(-minX), static_cast<float>(-minY));
-                    if (!g_uiOutline) {
-                        Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
-                        g2.FillPolygon(&fillBrush, gfPts, 4);
-                    }
-                    Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), (g_uiOutline ? 1.35f : 1.6f) * 2.0f);
-                    outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
-                    g2.DrawPolygon(&outlinePen, gfPts, 4);
+            Gdiplus::Bitmap ss(ssW * 2, ssH * 2, PixelFormat32bppARGB);
+            Gdiplus::Graphics* g2 = Gdiplus::Graphics::FromImage(&ss);
+            if (g2) {
+                g2->SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                g2->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                g2->ScaleTransform(2.0f, 2.0f);
+                g2->TranslateTransform(static_cast<float>(-minX), static_cast<float>(-minY));
+                if (!g_uiOutline) {
+                    Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
+                    g2->FillPolygon(&fillBrush, gfPts, 4);
                 }
-                SelectObject(memDc, oldBm);
+                Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), (g_uiOutline ? 1.35f : 1.6f) * 2.0f);
+                outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
+                g2->DrawPolygon(&outlinePen, gfPts, 4);
+                delete g2;
                 {
                     Gdiplus::Graphics gOut(hdc);
                     gOut.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-                    Gdiplus::Bitmap ss(static_cast<INT>(ssW * 2), static_cast<INT>(ssH * 2),
-                        static_cast<INT>(ssW * 2 * 4), PixelFormat32bppARGB,
-                        static_cast<BYTE*>(bits));
                     gOut.DrawImage(&ss, Gdiplus::Rect(minX, minY, ssW, ssH),
                         0, 0, ssW * 2, ssH * 2, Gdiplus::UnitPixel);
                 }
                 ssDone = true;
             }
-            if (bmp) DeleteObject(bmp);
-            if (memDc) DeleteDC(memDc);
         }
         if (!ssDone) {
             Gdiplus::Graphics g(hdc);

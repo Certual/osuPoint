@@ -3642,12 +3642,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             pDIS->CtlID == 1029 || pDIS->CtlID == 1030 || pDIS->CtlID == 1031 ||
             pDIS->CtlID == 1034 || pDIS->CtlID == 1035 || pDIS->CtlID == 1036 || pDIS->CtlID == 1043 || pDIS->CtlID == 1054 || pDIS->CtlID == 1055 || pDIS->CtlID == 1056 || pDIS->CtlID == 1069 || pDIS->CtlID == 1070 || pDIS->CtlID == 1071 || pDIS->CtlID == 1074) {
 
+            const bool isClassicBtn = (_stricmp(g_themeBase.c_str(), "classic") == 0);
             bool pressed = (pDIS->itemState & ODS_SELECTED) || (s_pressedCtrl == pDIS->hwndItem);
             COLORREF fillCol = pressed ? g_colorAccentPressed : COLOR_EDIT_BG;
             COLORREF baseBorderCol = pressed ? g_colorAccent : COLOR_BORDER;
             COLORREF borderCol = (g_uiOutlineOpacity != 0) ? BlendColor(baseBorderCol, g_theme.cardBg, GetEffectiveOutlineAlphaByte()) : baseBorderCol;
 
-            if (s_pBgBitmap && !pressed && g_uiOpacity < 100) {
+            if (isClassicBtn) {
+                // v0.1.0 fields/buttons: sharp rectangle, 1px border
+                HBRUSH btnBrush = CreateSolidBrush(fillCol);
+                HPEN btnPen = CreatePen(PS_SOLID, 1, borderCol);
+                HGDIOBJ ob = SelectObject(pDIS->hDC, btnBrush);
+                HGDIOBJ op = SelectObject(pDIS->hDC, btnPen);
+                Rectangle(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, pDIS->rcItem.right, pDIS->rcItem.bottom);
+                SelectObject(pDIS->hDC, ob);
+                SelectObject(pDIS->hDC, op);
+                DeleteGdiObjects(btnBrush, btnPen);
+            } else if (s_pBgBitmap && !pressed && g_uiOpacity < 100) {
                 Gdiplus::Graphics g(pDIS->hDC);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 BYTE ba = GetEffectiveCardAlphaByte();
@@ -3700,7 +3711,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1021: case 1024: case 1028: case 1031: case 1036: case 1056: case 1071: label = "+"; break;
                 default: break;
             }
-            DrawTextA(pDIS->hDC, label, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if (isClassicBtn) {
+                RECT tRc = pDIS->rcItem;
+                tRc.left += 8;
+                DrawTextA(pDIS->hDC, label, -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                DrawTextA(pDIS->hDC, label, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
             return TRUE;
         }
 

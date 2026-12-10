@@ -4191,7 +4191,7 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 DrawPluginCheckbox(pDIS, g_resamplerLogStats, "Log Stats");
                 return TRUE;
             }
-            if (pDIS->CtlID >= PL_ROW_BASE && pDIS->CtlID < PL_ROW_BASE + 12) {
+            if (pDIS->CtlID >= PL_ROW_BASE && pDIS->CtlID < PL_ROW_BASE + 15) {
                 const int rel = pDIS->CtlID - PL_ROW_BASE;
                 const int kind = rel % 3;
                 char buf[32];
@@ -4322,7 +4322,7 @@ static void ShowPluginManager(HWND parent) {
         }
         HWND fontCtrls[] = { g_plList, g_plEnableChk, g_plMaxFreqChk, g_plLogStatsChk };
         for (HWND h : fontCtrls) SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             SendMessageA(g_plRowLbl[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
             SendMessageA(g_plRowDec[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
             SendMessageA(g_plRowVal[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);

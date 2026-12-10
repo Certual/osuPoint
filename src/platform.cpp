@@ -751,6 +751,26 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
                 static_cast<unsigned long long>(t.ringOverflowCount), t.reconnectCount, t.connCount);
         }
         len = AppendClippedRow(buf, sizeof(buf), len, 11, maxCols, line);
+
+        // Compact delta log: one short line per second, only when something
+        // changed - captures driver behavior over time without noise.
+        {
+            static char lastStatsLine[512] = {};
+            char stats[512];
+            snprintf(stats, sizeof(stats),
+                "Hz=%.0f/%.0f lat=%u/%u/%u jit=%u intv=%u/%u/%u ok=%.1fk send=%.1fk rej=%llu spd=%.0f a=%.2f lead=%.2f plg=%s spin=%d ring=%u drop=%llu err=%lu",
+                t.hz, t.sendHz, t.lat_p50, t.lat_p99, t.lat_max, t.jit,
+                t.intvMinUs, t.intvAvgUs, t.intvMaxUs,
+                t.okCount / 1000.0, t.sendCount / 1000.0,
+                static_cast<unsigned long long>(t.rejCount),
+                t.penSpeedMmS, t.filterAlpha, t.extrapLeadMm, plg,
+                t.spinPercent, t.ringMaxDepth,
+                static_cast<unsigned long long>(t.ringOverflowCount), t.lastErr);
+            if (std::strcmp(stats, lastStatsLine) != 0) {
+                std::snprintf(lastStatsLine, sizeof(lastStatsLine), "%s", stats);
+                ous_log_file("Stats", "%s", stats);
+            }
+        }
     } else {
         len = AppendClippedRow(buf, sizeof(buf), len, 1, maxCols, "\x1b[1;33mosu!Point Telemetry & Diagnostics - WAITING\x1b[0m");
         len = AppendClippedRow(buf, sizeof(buf), len, 2, maxCols, "Device:   [Waiting for tablet connection...]");
@@ -792,23 +812,6 @@ void UpdatePinnedTelemetry(const ConsoleTelemetry& t) noexcept {
     fwrite(buf, 1, static_cast<size_t>(len), stdout);
     fflush(stdout);
     ConsoleUnlock();
-
-    // File snapshot for community debugging (ANSI escapes stripped).
-    if (g_debugMode) {
-        char clean[2048];
-        size_t out = 0;
-        for (size_t i = 0; i < static_cast<size_t>(len) && out + 1 < sizeof(clean); ++i) {
-            const char c = buf[i];
-            if (c == '\x1b' && i + 1 < static_cast<size_t>(len) && buf[i + 1] == '[') {
-                i += 2; // CSI: skip parameter bytes until the final byte (@-~)
-                while (i < static_cast<size_t>(len) && !(buf[i] >= '@' && buf[i] <= '~')) ++i;
-                continue;
-            }
-            clean[out++] = c;
-        }
-        clean[out] = '\0';
-        ous_log_file("Telemetry", "%s", clean);
-    }
 }
 
 void InitPinnedConsoleHeader() noexcept {

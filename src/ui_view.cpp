@@ -1115,6 +1115,7 @@ static void DrawPreview(HDC hdc) {
     g_originY = act_top;
 
     const BYTE outlineAlpha = GetEffectiveOutlineAlphaByte();
+    const bool isClassic = (_stricmp(g_themeBase.c_str(), "classic") == 0);
     const bool useTranslucentSurface = (g_uiAreaOpacity != 0) || (s_pBgBitmap != nullptr && g_uiOpacity < 100);
     const BYTE surfaceAlpha = (g_uiAreaOpacity != 0)
         ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 24, 255))
@@ -1127,19 +1128,25 @@ static void DrawPreview(HDC hdc) {
         float by = static_cast<float>(body_y);
         float bw = static_cast<float>(body_w);
         float bh = static_cast<float>(body_h);
-        float r = static_cast<float>((std::max)(4, static_cast<int>(std::round(4.0 * g_uiScale))));
-        float d = r * 2.0f;
-        Gdiplus::GraphicsPath bezelPath;
-        bezelPath.AddArc(bx, by, d, d, 180.0f, 90.0f);
-        bezelPath.AddArc(bx + bw - d, by, d, d, 270.0f, 90.0f);
-        bezelPath.AddArc(bx + bw - d, by + bh - d, d, d, 0.0f, 90.0f);
-        bezelPath.AddArc(bx, by + bh - d, d, d, 90.0f, 90.0f);
-        bezelPath.CloseFigure();
 
         Gdiplus::SolidBrush bezelBrush(Gdiplus::Color(surfaceAlpha, GetRValue(g_theme.previewBezel), GetGValue(g_theme.previewBezel), GetBValue(g_theme.previewBezel)));
         Gdiplus::Pen bezelPen(Gdiplus::Color(outlineAlpha, GetRValue(g_theme.cardBorder), GetGValue(g_theme.cardBorder), GetBValue(g_theme.cardBorder)), 1.0f);
-        gb.FillPath(&bezelBrush, &bezelPath);
-        gb.DrawPath(&bezelPen, &bezelPath);
+        if (isClassic) {
+            // v0.1.0: sharp-cornered tablet panel
+            gb.FillRectangle(&bezelBrush, bx, by, bw, bh);
+            gb.DrawRectangle(&bezelPen, bx, by, bw, bh);
+        } else {
+            float r = static_cast<float>((std::max)(4, static_cast<int>(std::round(4.0 * g_uiScale))));
+            float d = r * 2.0f;
+            Gdiplus::GraphicsPath bezelPath;
+            bezelPath.AddArc(bx, by, d, d, 180.0f, 90.0f);
+            bezelPath.AddArc(bx + bw - d, by, d, d, 270.0f, 90.0f);
+            bezelPath.AddArc(bx + bw - d, by + bh - d, d, d, 0.0f, 90.0f);
+            bezelPath.AddArc(bx, by + bh - d, d, d, 90.0f, 90.0f);
+            bezelPath.CloseFigure();
+            gb.FillPath(&bezelBrush, &bezelPath);
+            gb.DrawPath(&bezelPen, &bezelPath);
+        }
 
         Gdiplus::SolidBrush actBrush(Gdiplus::Color(surfaceAlpha, GetRValue(g_theme.previewActive), GetGValue(g_theme.previewActive), GetBValue(g_theme.previewActive)));
         Gdiplus::Pen actPen(Gdiplus::Color(outlineAlpha, GetRValue(g_theme.border), GetGValue(g_theme.border), GetBValue(g_theme.border)), 1.0f);
@@ -1153,8 +1160,13 @@ static void DrawPreview(HDC hdc) {
 
         SelectObject(hdc, g_hBrushPreviewBezel);
         SelectObject(hdc, bezelPen ? bezelPen : g_hPenCardBorder);
-        int bRad = static_cast<int>(std::round(8 * g_uiScale));
-        RoundRect(hdc, body_x, body_y, body_x + body_w, body_y + body_h, bRad, bRad);
+        if (isClassic) {
+            // v0.1.0: sharp-cornered tablet panel
+            Rectangle(hdc, body_x, body_y, body_x + body_w, body_y + body_h);
+        } else {
+            int bRad = static_cast<int>(std::round(8 * g_uiScale));
+            RoundRect(hdc, body_x, body_y, body_x + body_w, body_y + body_h, bRad, bRad);
+        }
 
         SelectObject(hdc, g_hBrushPreviewActive);
         SelectObject(hdc, actPen ? actPen : g_hPenEditBorder);
@@ -1203,7 +1215,6 @@ static void DrawPreview(HDC hdc) {
         : 55;
 
     // Classic: solid accent fill, white 2px outline/dots/cross (v0.1.0 look)
-    const bool isClassic = (_stricmp(g_themeBase.c_str(), "classic") == 0);
     const BYTE fillA = isClassic ? 255 : areaFillAlpha;
     const BYTE lineA = isClassic ? 255 : outlineAlpha;
     const float lineW = isClassic ? 2.0f : (g_uiOutline ? 1.35f : 1.6f);
@@ -1230,10 +1241,9 @@ static void DrawPreview(HDC hdc) {
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
         if (isClassic) {
-            // v0.1.0: thick white crosshair at the center
-            Gdiplus::Pen centerPen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
-            g.DrawLine(&centerPen, cx - 7.0f, cy, cx + 7.0f, cy);
-            g.DrawLine(&centerPen, cx, cy - 7.0f, cx, cy + 7.0f);
+            // v0.1.0: small white dot at the center
+            Gdiplus::SolidBrush centerDot(Gdiplus::Color(255, 255, 255, 255));
+            g.FillEllipse(&centerDot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
         } else {
             Gdiplus::Pen centerPen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
             centerPen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -1255,38 +1265,6 @@ static void DrawPreview(HDC hdc) {
                 g.FillEllipse(&dotBrush, px - hr, py - hr, hr * 2.0f, hr * 2.0f);
                 g.DrawEllipse(&dotPen, px - hr, py - hr, hr * 2.0f, hr * 2.0f);
             }
-        }
-
-        if (isClassic) {
-            // small diagonal arrows at the preview panel corners (tablet model)
-            Gdiplus::Pen arrowPen(Gdiplus::Color(255, 255, 255, 255), 1.5f);
-            const float dirs[4][2] = { {-1.0f,-1.0f}, {1.0f,-1.0f}, {1.0f,1.0f}, {-1.0f,1.0f} };
-            const float pc[4][2] = {
-                { static_cast<float>(body_x), static_cast<float>(body_y) },
-                { static_cast<float>(body_x + body_w), static_cast<float>(body_y) },
-                { static_cast<float>(body_x + body_w), static_cast<float>(body_y + body_h) },
-                { static_cast<float>(body_x), static_cast<float>(body_y + body_h) }
-            };
-            for (int i = 0; i < 4; ++i) {
-                const float px = pc[i][0];
-                const float py = pc[i][1];
-                g.DrawLine(&arrowPen, px, py, px + dirs[i][0] * 9.0f, py + dirs[i][1] * 9.0f);
-            }
-            // area size in mm, right below the shape
-            char mmBuf[64];
-            snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-            float bMinX = gfPts[0].X, bMaxX = gfPts[0].X, bMaxY = gfPts[0].Y;
-            for (int i = 1; i < 4; ++i) {
-                bMinX = (std::min)(bMinX, gfPts[i].X);
-                bMaxX = (std::max)(bMaxX, gfPts[i].X);
-                bMaxY = (std::max)(bMaxY, gfPts[i].Y);
-            }
-            RECT mmRc = { static_cast<int>(bMinX), static_cast<int>(bMaxY) + 6,
-                          static_cast<int>(bMaxX), static_cast<int>(bMaxY) + 24 };
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            SelectObject(hdc, g_hFontSmall);
-            DrawTextA(hdc, mmBuf, -1, &mmRc, DT_CENTER | DT_SINGLELINE);
         }
     }
     else {
@@ -1325,6 +1303,39 @@ static void DrawPreview(HDC hdc) {
         SelectObject(hdc, oldBrush);
         SelectObject(hdc, oldPen);
         if (accentOutPen) DeleteObject(accentOutPen);
+    }
+
+    if (isClassic) {
+        // square corner brackets on the preview panel corners
+        Gdiplus::Graphics gB(hdc);
+        gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
+        const float bracketL = 10.0f;
+        const float px[2] = { static_cast<float>(body_x), static_cast<float>(body_x + body_w) };
+        const float py[2] = { static_cast<float>(body_y), static_cast<float>(body_y + body_h) };
+        const float dxs[2] = { 1.0f, -1.0f };
+        const float dys[2] = { 1.0f, -1.0f };
+        for (int ix = 0; ix < 2; ++ix) {
+            for (int iy = 0; iy < 2; ++iy) {
+                gB.DrawLine(&bracketPen, px[ix], py[iy], px[ix] + dxs[ix] * bracketL, py[iy]);
+                gB.DrawLine(&bracketPen, px[ix], py[iy], px[ix], py[iy] + dys[iy] * bracketL);
+            }
+        }
+        // area size in mm at the bottom-right of the area
+        float bMinX = gfPts[0].X, bMaxX = gfPts[0].X, bMaxY = gfPts[0].Y;
+        for (int i = 1; i < 4; ++i) {
+            bMinX = (std::min)(bMinX, gfPts[i].X);
+            bMaxX = (std::max)(bMaxX, gfPts[i].X);
+            bMaxY = (std::max)(bMaxY, gfPts[i].Y);
+        }
+        char mmBuf[64];
+        snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
+        RECT mmRc = { static_cast<int>(bMaxX) - 160, static_cast<int>(bMaxY) + 6,
+                      static_cast<int>(bMaxX), static_cast<int>(bMaxY) + 24 };
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        SelectObject(hdc, g_hFontSmall);
+        DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }
 }
 
@@ -3762,9 +3773,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
             if (isClassicChk) {
-                RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
-            } else {
                 Rectangle(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
+            } else {
+                RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
             }
 
             if (isChecked && !isClassicChk) {
@@ -3792,7 +3803,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             txtRc.left += boxSize + (std::max)(4, static_cast<int>(std::round(5.0 * g_uiScale)));
 
             COLORREF chkTextCol = COLOR_TEXT;
-            if (s_pBgBitmap) {
+            if (s_pBgBitmap && !isClassicChk) {
                 POINT pt = { 0, 0 };
                 MapWindowPoints(pDIS->hwndItem, hwnd, &pt, 1);
                 int tw = txtRc.right - txtRc.left;

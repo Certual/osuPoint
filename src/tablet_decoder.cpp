@@ -100,9 +100,6 @@ DecodeReason DecodeSample(const uint8_t* report, int reportSize, const RuntimeTa
             else if ((spec.report_id == 0x02 || spec.report_id == 0x10) && (report[0] == 0x10 || report[0] == 0x1E || report[0] == 0xC2 || report[0] == 0x82)) { valid = true; }
         }
         if (!valid) return DecodeReason::WrongReportId;
-        if (reportSize > 1 && ((report[1] & 0xF0) == 0xF0 || (report[1] & 0xF0) == 0xE0)) {
-            return DecodeReason::ControlPacket;
-        }
         const int xo = spec.x_offset;
         const int yo = spec.y_offset;
         const int min_len = (std::max)(xo + 2, yo + 2);

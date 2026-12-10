@@ -4675,7 +4675,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     wc.lpszClassName = "osuPoint_Driver";
     RegisterClassA(&wc);
 
-    DWORD winStyle = (WS_OVERLAPPEDWINDOW ^ (WS_THICKFRAME | WS_MAXIMIZEBOX));
+    DWORD winStyle = (WS_OVERLAPPEDWINDOW ^ (WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CLIPCHILDREN;
     RECT winRc = { 0, 0, BASE_WIDTH, BASE_HEIGHT };
     AdjustWindowRect(&winRc, winStyle, FALSE);
     int winWidth = winRc.right - winRc.left;

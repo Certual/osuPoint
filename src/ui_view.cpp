@@ -214,31 +214,56 @@ static void RenderBackingBuffer(HWND hwnd) {
     RECT rightCardRc = { S(RIGHT_CARD_X), S(RIGHT_CARD_Y), S(RIGHT_CARD_X + RIGHT_CARD_W), S(RIGHT_CARD_Y + RIGHT_CARD_H) };
 
     if (s_pBgBitmap) {
-        Gdiplus::Graphics g(s_hBackingDC);
-        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        // Cache the scaled image: GDI+ DrawImage at HQ bilinear over the whole
+        // window is expensive, and this buffer is re-rendered every animation
+        // tick / drag step. Rebuild the cache only when size or image changes.
+        static HDC s_hBgScaledDC = nullptr;
+        static HBITMAP s_hBgScaledBm = nullptr;
+        static HBITMAP s_hBgScaledOld = nullptr;
+        static int s_bgScaledW = 0, s_bgScaledH = 0;
+        static const Gdiplus::Bitmap* s_pBgScaledFrom = nullptr;
 
-        const float imgW = static_cast<float>(s_pBgBitmap->GetWidth());
-        const float imgH = static_cast<float>(s_pBgBitmap->GetHeight());
-        if (imgW > 0.0f && imgH > 0.0f) {
-            float targetAspect = static_cast<float>(w) / static_cast<float>(h);
-            float imgAspect = imgW / imgH;
-
-            float srcX = 0.0f, srcY = 0.0f, srcW = imgW, srcH = imgH;
-            if (imgAspect > targetAspect) {
-                srcW = imgH * targetAspect;
-                srcX = (imgW - srcW) * 0.5f;
-            } else if (imgAspect < targetAspect) {
-                srcH = imgW / targetAspect;
-                srcY = (imgH - srcH) * 0.5f;
+        if (!s_hBgScaledDC) s_hBgScaledDC = CreateCompatibleDC(s_hBackingDC);
+        if (!s_hBgScaledBm || s_bgScaledW != w || s_bgScaledH != h || s_pBgScaledFrom != s_pBgBitmap) {
+            if (s_hBgScaledBm) {
+                SelectObject(s_hBgScaledDC, s_hBgScaledOld);
+                DeleteObject(s_hBgScaledBm);
+                s_hBgScaledBm = nullptr;
             }
+            s_hBgScaledBm = CreateCompatibleBitmap(s_hBackingDC, w, h);
+            s_hBgScaledOld = static_cast<HBITMAP>(SelectObject(s_hBgScaledDC, s_hBgScaledBm));
+            s_bgScaledW = w;
+            s_bgScaledH = h;
+            s_pBgScaledFrom = s_pBgBitmap;
 
-            g.DrawImage(s_pBgBitmap,
-                        Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)),
-                        srcX, srcY, srcW, srcH,
-                        Gdiplus::UnitPixel);
+            Gdiplus::Graphics g(s_hBgScaledDC);
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+
+            const float imgW = static_cast<float>(s_pBgBitmap->GetWidth());
+            const float imgH = static_cast<float>(s_pBgBitmap->GetHeight());
+            if (imgW > 0.0f && imgH > 0.0f) {
+                float targetAspect = static_cast<float>(w) / static_cast<float>(h);
+                float imgAspect = imgW / imgH;
+
+                float srcX = 0.0f, srcY = 0.0f, srcW = imgW, srcH = imgH;
+                if (imgAspect > targetAspect) {
+                    srcW = imgH * targetAspect;
+                    srcX = (imgW - srcW) * 0.5f;
+                } else if (imgAspect < targetAspect) {
+                    srcH = imgW / targetAspect;
+                    srcY = (imgH - srcH) * 0.5f;
+                }
+
+                g.DrawImage(s_pBgBitmap,
+                            Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)),
+                            srcX, srcY, srcW, srcH,
+                            Gdiplus::UnitPixel);
+            }
         }
+        BitBlt(s_hBackingDC, 0, 0, w, h, s_hBgScaledDC, 0, 0, SRCCOPY);
 
+        Gdiplus::Graphics g(s_hBackingDC);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         BYTE alpha = GetEffectiveCardAlphaByte();
         BYTE borderAlpha = (g_uiOutlineOpacity != 0) ? GetEffectiveOutlineAlphaByte() : alpha;

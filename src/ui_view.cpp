@@ -2233,12 +2233,12 @@ void RelayoutUI(HWND hwnd) {
         { btnAntiNoiseVal,  112, 108, 124, 22 },
         { lblMotionFilter,   18, 138,  88, 20 },
         { btnMotionFilterVal, 112, 136, 124, 22 },
-        { lblSpin,           18, 166,  88, 20 },
-        { btnSpinVal,       112, 164, 124, 22 },
-        { lblRatioPrec,      18, 194,  88, 20 },
-        { btnRatioPrecVal,  112, 192, 124, 22 },
-        { btnPluginManager,  18, 220, 136, 22 },
-        { chkPluginsBypass, 162, 220, 136, 22 },
+        { lblSpin,           18,  82,  88, 20 },
+        { btnSpinVal,       112,  80, 124, 22 },
+        { lblRatioPrec,      18, 110,  88, 20 },
+        { btnRatioPrecVal,  112, 108, 124, 22 },
+        { btnPluginManager,  18, 138, 136, 22 },
+        { chkPluginsBypass, 162, 138, 136, 22 },
 
         // [40..56] Look SubTab Controls
         { lblStyle,          18,  80,  44, 20 },
@@ -3921,6 +3921,58 @@ static void PluginShowSettings() {
     SetWindowTextA(g_plDesc, PluginDesc(idx));
 }
 
+static void DrawPluginPush(const DRAWITEMSTRUCT* pDIS, const char* label) {
+    HDC hdc = pDIS->hDC;
+    FillRect(hdc, &pDIS->rcItem, g_hBrushBg);
+    const bool pressed = (pDIS->itemState & ODS_SELECTED) != 0;
+    RECT rc = pDIS->rcItem;
+    InflateRect(&rc, -1, -1);
+    HBRUSH bg = CreateSolidBrush(pressed ? g_colorAccent : COLOR_EDIT_BG);
+    HPEN pen = CreatePen(PS_SOLID, 1, pressed ? g_colorAccent : COLOR_BORDER);
+    HGDIOBJ ob = SelectObject(hdc, bg);
+    HGDIOBJ op = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(bg);
+    DeleteObject(pen);
+    SetTextColor(hdc, pressed ? RGB(255, 255, 255) : (g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225)));
+    SetBkMode(hdc, TRANSPARENT);
+    RECT textRc = pDIS->rcItem;
+    DrawTextA(hdc, label, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+static void DrawPluginCheckbox(const DRAWITEMSTRUCT* pDIS, bool checked, const char* label) {
+    HDC hdc = pDIS->hDC;
+    FillRect(hdc, &pDIS->rcItem, g_hBrushBg);
+    const int box = 14;
+    const int boxY = pDIS->rcItem.top + ((pDIS->rcItem.bottom - pDIS->rcItem.top) - box) / 2;
+    RECT boxRc = { pDIS->rcItem.left, boxY, pDIS->rcItem.left + box, boxY + box };
+    HBRUSH boxBg = CreateSolidBrush(checked ? g_colorAccent : COLOR_EDIT_BG);
+    HPEN boxPen = CreatePen(PS_SOLID, 1, checked ? g_colorAccent : COLOR_BORDER);
+    HGDIOBJ ob = SelectObject(hdc, boxBg);
+    HGDIOBJ op = SelectObject(hdc, boxPen);
+    RoundRect(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(boxBg);
+    DeleteObject(boxPen);
+    if (checked) {
+        HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+        HGDIOBJ ow = SelectObject(hdc, whitePen);
+        MoveToEx(hdc, boxRc.left + 3, boxRc.top + 7, NULL);
+        LineTo(hdc, boxRc.left + 6, boxRc.top + 10);
+        LineTo(hdc, boxRc.left + 11, boxRc.top + 4);
+        SelectObject(hdc, ow);
+        DeleteObject(whitePen);
+    }
+    RECT textRc = pDIS->rcItem;
+    textRc.left = boxRc.right + 8;
+    SetTextColor(hdc, g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225));
+    SetBkMode(hdc, TRANSPARENT);
+    DrawTextA(hdc, label, -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
 static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_COMMAND: {
@@ -3935,11 +3987,13 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (id == PL_ENABLE_CHK) {
                 PluginSetEnabled(g_plSelected, SendMessageA(g_plEnableChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                InvalidateRect(g_plEnableChk, NULL, TRUE);
                 SaveConfig();
                 return 0;
             }
             if (id == PL_MAXFREQ_CHK) {
                 g_resamplerMaxFreq = (SendMessageA(g_plMaxFreqChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                InvalidateRect(g_plMaxFreqChk, NULL, TRUE);
                 SaveConfig();
                 return 0;
             }
@@ -3953,6 +4007,64 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SetWindowTextA(g_plRowVal[row], buf);
                 SaveConfig();
                 return 0;
+            }
+            break;
+        }
+        case WM_MEASUREITEM: {
+            MEASUREITEMSTRUCT* mi = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+            if (mi && mi->CtlID == PL_LIST) {
+                mi->itemHeight = 26;
+                return TRUE;
+            }
+            break;
+        }
+        case WM_DRAWITEM: {
+            const DRAWITEMSTRUCT* pDIS = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+            if (!pDIS) break;
+            if (pDIS->CtlID == PL_LIST) {
+                const bool sel = (pDIS->itemState & ODS_SELECTED) != 0;
+                FillRect(pDIS->hDC, &pDIS->rcItem, g_hBrushBg);
+                RECT rc = pDIS->rcItem;
+                InflateRect(&rc, -2, -2);
+                HBRUSH bg = CreateSolidBrush(sel ? g_colorAccent : COLOR_EDIT_BG);
+                HPEN pen = CreatePen(PS_SOLID, 1, sel ? g_colorAccent : COLOR_BORDER);
+                HGDIOBJ ob = SelectObject(pDIS->hDC, bg);
+                HGDIOBJ op = SelectObject(pDIS->hDC, pen);
+                RoundRect(pDIS->hDC, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+                SelectObject(pDIS->hDC, ob);
+                SelectObject(pDIS->hDC, op);
+                DeleteObject(bg);
+                DeleteObject(pen);
+                char label[64];
+                SendMessageA(g_plList, LB_GETTEXT, pDIS->itemID, reinterpret_cast<LPARAM>(label));
+                SetTextColor(pDIS->hDC, sel ? RGB(255, 255, 255) : (g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225)));
+                SetBkMode(pDIS->hDC, TRANSPARENT);
+                RECT textRc = pDIS->rcItem;
+                DrawTextA(pDIS->hDC, label, -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                return TRUE;
+            }
+            if (pDIS->CtlID == PL_ENABLE_CHK) {
+                const bool checked = (g_plSelected == 0) ? g_extrapolation : (g_plSelected == 1) ? g_filterPercent > 0
+                    : (g_plSelected == 2) ? g_motionFilterPercent > 0
+                    : (g_plSelected == 3) ? g_reconEnabled : g_resamplerEnabled;
+                DrawPluginCheckbox(pDIS, checked, "Enabled");
+                return TRUE;
+            }
+            if (pDIS->CtlID == PL_MAXFREQ_CHK) {
+                DrawPluginCheckbox(pDIS, g_resamplerMaxFreq, "Maximize Frequency");
+                return TRUE;
+            }
+            if (pDIS->CtlID >= PL_ROW_BASE && pDIS->CtlID < PL_ROW_BASE + 12) {
+                const int rel = pDIS->CtlID - PL_ROW_BASE;
+                const int kind = rel % 3;
+                char buf[32];
+                if (kind == 1) {
+                    PluginGetParam(g_plSelected, rel / 3, buf, sizeof(buf));
+                } else {
+                    strcpy_s(buf, kind == 0 ? "-" : "+");
+                }
+                DrawPluginPush(pDIS, buf);
+                return TRUE;
             }
             break;
         }
@@ -3991,20 +4103,20 @@ static void ShowPluginManager(HWND parent) {
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
             rc.right - rc.left, rc.bottom - rc.top, parent, NULL, wc.hInstance, NULL);
 
-        g_plList = CreateWindowA("LISTBOX", NULL, WS_CHILD | WS_VISIBLE | LBS_NOTIFY | WS_VSCROLL | LBS_HASSTRINGS,
+        g_plList = CreateWindowA("LISTBOX", NULL, WS_CHILD | WS_VISIBLE | LBS_NOTIFY | WS_VSCROLL | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED,
             10, 10, 170, 240, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_LIST), NULL, NULL);
         g_plDesc = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE,
             200, 10, 405, 52, g_hPluginWnd, NULL, NULL, NULL);
-        g_plEnableChk = CreateWindowA("BUTTON", "Enabled", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+        g_plEnableChk = CreateWindowA("BUTTON", "Enabled", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             200, 72, 120, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ENABLE_CHK), NULL, NULL);
         for (int i = 0; i < 4; i++) {
             const int y = 100 + i * 28;
             g_plRowLbl[i] = CreateWindowA("STATIC", "", WS_CHILD, 200, y + 3, 150, 18, g_hPluginWnd, NULL, NULL, NULL);
-            g_plRowDec[i] = CreateWindowA("BUTTON", "-", WS_CHILD | BS_PUSHBUTTON, 356, y, 28, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3), NULL, NULL);
-            g_plRowVal[i] = CreateWindowA("BUTTON", "", WS_CHILD | BS_PUSHBUTTON, 386, y, 70, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3 + 1), NULL, NULL);
-            g_plRowInc[i] = CreateWindowA("BUTTON", "+", WS_CHILD | BS_PUSHBUTTON, 458, y, 28, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3 + 2), NULL, NULL);
+            g_plRowDec[i] = CreateWindowA("BUTTON", "-", WS_CHILD | BS_OWNERDRAW, 356, y, 28, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3), NULL, NULL);
+            g_plRowVal[i] = CreateWindowA("BUTTON", "", WS_CHILD | BS_OWNERDRAW, 386, y, 70, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3 + 1), NULL, NULL);
+            g_plRowInc[i] = CreateWindowA("BUTTON", "+", WS_CHILD | BS_OWNERDRAW, 458, y, 28, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3 + 2), NULL, NULL);
         }
-        g_plMaxFreqChk = CreateWindowA("BUTTON", "Maximize Frequency", WS_CHILD | BS_AUTOCHECKBOX,
+        g_plMaxFreqChk = CreateWindowA("BUTTON", "Maximize Frequency", WS_CHILD | BS_OWNERDRAW,
             200, 220, 200, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_MAXFREQ_CHK), NULL, NULL);
 
         for (int i = 0; i < 5; i++) {

@@ -4087,6 +4087,25 @@ static LRESULT CALLBACK PluginValDragProc(HWND h, UINT msg, WPARAM wParam, LPARA
             }
             break;
         }
+        case WM_RBUTTONUP: {
+            // Right-click: type an exact value, like the main window prompt fields.
+            const int prow = static_cast<int>(GetWindowLongPtrA(h, GWLP_USERDATA));
+            char cur[32];
+            PluginGetParam(g_plSelected, prow, cur, sizeof(cur));
+            char title[96];
+            snprintf(title, sizeof(title), "%s - %s", PluginName(g_plSelected), PluginParamName(g_plSelected, prow));
+            const std::string res = ShowPromptDialog(h, title, "Value:", cur);
+            if (!res.empty()) {
+                PluginSetParamValue(g_plSelected, prow, std::atof(res.c_str()));
+                char buf[32];
+                PluginGetParam(g_plSelected, prow, buf, sizeof(buf));
+                SetWindowTextA(h, buf);
+                InvalidateRect(h, NULL, TRUE);
+                if (g_plSelected == 0) UpdateExtrapolateDisplay();
+                SaveConfig();
+            }
+            return 0;
+        }
         case WM_LBUTTONUP: {
             if (GetCapture() == h) {
                 ReleaseCapture();

@@ -130,6 +130,31 @@ static HWND s_pressedCtrl = NULL;
 static bool s_isDraggingVal = false;
 static POINT s_dragValStartPt = { 0, 0 };
 
+// --- Smooth theme transition (Base/Theme change) ---
+static ThemeTokens s_themeFrom, s_themeTo;
+static UINT s_themeAnimStart = 0;
+static bool s_themeAnim = false;
+static constexpr UINT THEME_ANIM_TIMER_ID = 4242;
+static constexpr UINT THEME_ANIM_MS = 280;
+
+static COLORREF LerpColorref(COLORREF a, COLORREF b, double p) noexcept {
+    return RGB(
+        static_cast<BYTE>(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * p),
+        static_cast<BYTE>(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * p),
+        static_cast<BYTE>(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * p));
+}
+
+void BeginThemeTransition(const ThemeTokens& from) noexcept {
+    if (!g_hwnd) return;
+    s_themeFrom = from;
+    s_themeTo = g_theme;
+    s_themeAnimStart = GetTickCount();
+    if (!s_themeAnim) {
+        s_themeAnim = true;
+        SetTimer(g_hwnd, THEME_ANIM_TIMER_ID, 16, nullptr);
+    }
+}
+
 static BYTE GetEffectiveCardAlphaByte() noexcept {
     return (g_uiOpacity >= 100) ? 255 : static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 0, 255));
 }
@@ -139,7 +164,8 @@ static BYTE GetEffectiveOutlineAlphaByte() noexcept {
         if (s_pBgBitmap && g_uiOpacity < 100) {
             return static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 24, 255));
         }
-        return static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 1.25)), 24, 125));
+        // 100% opacity must look fully opaque - scale linearly to 255
+        return static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 24, 255));
     }
     return 255;
 }
@@ -310,6 +336,13 @@ static void AdjustWindowRectForDpi(LPRECT prc, DWORD style, int dpi) noexcept {
 }
 
 static void TriggerBackingRedraw(HWND hwnd) {
+    if (s_isDraggingVal) {
+        // Dragging a value field: skip the config write and the synchronous
+        // full redraw per step; WM_LBUTTONUP does one final heavy pass.
+        g_backingDirty = true;
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        return;
+    }
     SaveConfig();
     RenderBackingBuffer(hwnd);
     RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_UPDATENOW);
@@ -1084,7 +1117,7 @@ static void DrawPreview(HDC hdc) {
     const BYTE outlineAlpha = GetEffectiveOutlineAlphaByte();
     const bool useTranslucentSurface = (g_uiAreaOpacity != 0) || (s_pBgBitmap != nullptr && g_uiOpacity < 100);
     const BYTE surfaceAlpha = (g_uiAreaOpacity != 0)
-        ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 1.95)), 24, 210))
+        ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 24, 255))
         : (s_pBgBitmap != nullptr ? GetEffectiveCardAlphaByte() : 255);
 
     if (useTranslucentSurface) {
@@ -1166,27 +1199,89 @@ static void DrawPreview(HDC hdc) {
     BYTE ab = GetBValue(g_colorAccent);
 
     const BYTE areaFillAlpha = (g_uiAreaOpacity != 0)
-        ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 1.45)), 18, 165))
+        ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 18, 255))
         : 55;
 
     if (g_antialiasing) {
-        Gdiplus::Graphics g(hdc);
-        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-
-        if (!g_uiOutline) {
-            Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
-            g.FillPolygon(&fillBrush, gfPts, 4);
+        // Soft Edges: 2x supersampling - fill and outline are drawn into an
+        // offscreen 2x buffer and downsampled, giving much smoother edge
+        // blending than per-primitive GDI+ antialiasing alone.
+        int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+        for (int i = 0; i < 4; ++i) {
+            minX = (std::min)(minX, static_cast<int>(g_previewCorners[i].x));
+            minY = (std::min)(minY, static_cast<int>(g_previewCorners[i].y));
+            maxX = (std::max)(maxX, static_cast<int>(g_previewCorners[i].x));
+            maxY = (std::max)(maxY, static_cast<int>(g_previewCorners[i].y));
+        }
+        const int pad = 8;
+        minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+        const int ssW = maxX - minX;
+        const int ssH = maxY - minY;
+        bool ssDone = false;
+        if (ssW > 0 && ssH > 0 && ssW * ssH < 4000000) {
+            BITMAPINFO bi {};
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = ssW * 2;
+            bi.bmiHeader.biHeight = -(ssH * 2);
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HDC memDc = CreateCompatibleDC(hdc);
+            HBITMAP bmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+            if (memDc && bmp && bits) {
+                std::memset(bits, 0, static_cast<size_t>(ssW) * 2 * ssH * 2 * 4);
+                HGDIOBJ oldBm = SelectObject(memDc, bmp);
+                {
+                    Gdiplus::Graphics g2(memDc);
+                    g2.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                    g2.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                    g2.ScaleTransform(2.0f, 2.0f);
+                    g2.TranslateTransform(static_cast<float>(-minX), static_cast<float>(-minY));
+                    if (!g_uiOutline) {
+                        Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
+                        g2.FillPolygon(&fillBrush, gfPts, 4);
+                    }
+                    Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), (g_uiOutline ? 1.35f : 1.6f) * 2.0f);
+                    outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
+                    g2.DrawPolygon(&outlinePen, gfPts, 4);
+                }
+                SelectObject(memDc, oldBm);
+                {
+                    Gdiplus::Graphics gOut(hdc);
+                    gOut.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                    Gdiplus::Bitmap ss(static_cast<INT>(ssW * 2), static_cast<INT>(ssH * 2),
+                        static_cast<INT>(ssW * 2 * 4), PixelFormat32bppARGB,
+                        static_cast<BYTE*>(bits));
+                    gOut.DrawImage(&ss, Gdiplus::Rect(minX, minY, ssW, ssH),
+                        0, 0, ssW * 2, ssH * 2, Gdiplus::UnitPixel);
+                }
+                ssDone = true;
+            }
+            if (bmp) DeleteObject(bmp);
+            if (memDc) DeleteDC(memDc);
+        }
+        if (!ssDone) {
+            Gdiplus::Graphics g(hdc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            if (!g_uiOutline) {
+                Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
+                g.FillPolygon(&fillBrush, gfPts, 4);
+            }
+            Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
+            outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
+            g.DrawPolygon(&outlinePen, gfPts, 4);
         }
 
-        Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
-        outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
-        g.DrawPolygon(&outlinePen, gfPts, 4);
-
+        Gdiplus::Pen centerPen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
+        centerPen.SetLineJoin(Gdiplus::LineJoinRound);
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
-        g.DrawLine(&outlinePen, cx - 6.0f, cy, cx + 6.0f, cy);
-        g.DrawLine(&outlinePen, cx, cy - 6.0f, cx, cy + 6.0f);
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+        g.DrawLine(&centerPen, cx - 6.0f, cy, cx + 6.0f, cy);
+        g.DrawLine(&centerPen, cx, cy - 6.0f, cx, cy + 6.0f);
 
         if (!g_lockDrag) {
             float hr = static_cast<float>((std::max)(3, static_cast<int>(std::round(3.5 * g_uiScale))));
@@ -1848,6 +1943,12 @@ LRESULT CALLBACK DragValSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (s_isDraggingVal) {
             ReleaseCapture();
             s_isDraggingVal = false;
+            // One final heavy pass: persist config and rebuild the backing buffer
+            HWND hParent = GetParent(hwnd);
+            if (hParent) {
+                SaveConfig();
+                TriggerBackingRedraw(hParent);
+            }
             return 0;
         }
         break;
@@ -3735,6 +3836,45 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == THEME_ANIM_TIMER_ID) {
+        UINT el = GetTickCount() - s_themeAnimStart;
+        double p = (std::min)(1.0, static_cast<double>(el) / THEME_ANIM_MS);
+        p = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p); // ease-out cubic
+        COLORREF* cur = reinterpret_cast<COLORREF*>(&g_theme);
+        const COLORREF* from = reinterpret_cast<const COLORREF*>(&s_themeFrom);
+        const COLORREF* to = reinterpret_cast<const COLORREF*>(&s_themeTo);
+        constexpr size_t tokCount = sizeof(ThemeTokens) / sizeof(COLORREF);
+        for (size_t i = 0; i < tokCount; ++i) cur[i] = LerpColorref(from[i], to[i], p);
+        // Keep solid GDI brushes in sync with the interpolated tokens
+        DeleteGdiObjects(
+            g_hBrushBg, g_hBrushCard, g_hBrushEdit, g_hPenCardBorder, g_hPenEditBorder,
+            g_hBrushAccent, g_hBrushAccentSubtle, g_hPenAccent, g_hBrushText,
+            g_hPenAccentThin, g_hBrushPreviewBezel, g_hBrushPreviewActive
+        );
+        g_hBrushBg = CreateSolidBrush(g_theme.bg);
+        g_hBrushCard = CreateSolidBrush(g_theme.cardBg);
+        g_hBrushEdit = CreateSolidBrush(g_theme.editBg);
+        g_hPenCardBorder = CreatePen(PS_SOLID, 1, g_theme.cardBorder);
+        g_hPenEditBorder = CreatePen(PS_SOLID, 1, g_theme.border);
+        g_hBrushAccent = CreateSolidBrush(g_colorAccent);
+        g_hBrushAccentSubtle = CreateSolidBrush(g_colorAccentSubtle);
+        g_hPenAccent = CreatePen(PS_SOLID, 2, g_colorAccent);
+        g_hBrushText = CreateSolidBrush(g_theme.text);
+        g_hPenAccentThin = CreatePen(PS_SOLID, 1, g_colorAccent);
+        g_hBrushPreviewBezel = CreateSolidBrush(g_theme.previewBezel);
+        g_hBrushPreviewActive = CreateSolidBrush(g_theme.previewActive);
+        g_backingDirty = true;
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+        if (p >= 1.0) {
+            // Animation done: exact target colors, timer killed - zero overhead
+            KillTimer(hwnd, THEME_ANIM_TIMER_ID);
+            s_themeAnim = false;
+            g_theme = s_themeTo;
+            g_backingDirty = true;
+            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+        }
         return 0;
     }
     if (msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_SETTINGCHANGE) {

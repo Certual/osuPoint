@@ -100,6 +100,10 @@ struct ThemeTokens {
 extern ThemeTokens g_theme;
 extern bool g_isLightTheme;
 
+// Starts a smooth interpolated transition of g_theme from `from` to its
+// current value (called after the theme globals have been updated).
+void BeginThemeTransition(const ThemeTokens& from) noexcept;
+
 #define COLOR_BG          (g_theme.bg)
 #define COLOR_CARD_BG     (g_theme.cardBg)
 #define COLOR_CARD_BORDER (g_theme.cardBorder)

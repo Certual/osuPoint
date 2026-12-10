@@ -381,6 +381,7 @@ bool IsWindowsAppsLightTheme() noexcept {
 }
 
 void UpdateSystemAccentPalette() noexcept {
+    const ThemeTokens oldTheme = g_theme;
     if (_stricmp(g_themeBase.c_str(), "light") == 0) {
         g_isLightTheme = true;
     }
@@ -506,6 +507,7 @@ void UpdateSystemAccentPalette() noexcept {
         DwmSetWindowAttribute(g_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
     }
     g_backingDirty = true;
+    BeginThemeTransition(oldTheme);
 }
 
 static bool s_consoleAllocated = false;

@@ -3777,6 +3777,7 @@ static HWND g_plLogStatsChk = NULL;
 static HWND g_plRowLbl[5] = {}, g_plRowDec[5] = {}, g_plRowVal[5] = {}, g_plRowInc[5] = {};
 static int g_plSelected = 0;
 static bool g_plCreated = false;
+static WNDPROC g_origPluginValProc = nullptr;
 
 static void UpdatePluginManagerTheme() {
     if (!g_hPluginWnd) return;
@@ -3910,7 +3911,7 @@ static void PluginStep(int idx, int row, bool increment) {
             else if (row == 1) g_resamplerFollowRadius = ClampD(g_resamplerFollowRadius + dir * 0.5, 0.0, 50.0);
             else if (row == 2) g_resamplerLatencyMs = ClampD(g_resamplerLatencyMs + dir * 1.0, 0.0, 100.0);
             else if (row == 3) g_resamplerReverseEma = ClampD(g_resamplerReverseEma + dir * 0.05, 0.05, 1.0);
-            else g_resamplerFrequency = ClampD(g_resamplerFrequency + dir * 50.0, 50.0, 1000.0);
+            else g_resamplerFrequency = ClampD(g_resamplerFrequency + dir * 50.0, 1.0, 1000000.0);
             break;
     }
 }
@@ -3996,6 +3997,97 @@ static void DrawPluginCheckbox(const DRAWITEMSTRUCT* pDIS, bool checked, const c
     DrawTextA(hdc, label, -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
+static double PluginGetParamValue(int idx, int row) {
+    switch (idx) {
+        case 0: return g_extrapolationMm;
+        case 1: return g_filterPercent;
+        case 2: return g_motionFilterPercent;
+        case 3: return g_reconEmaWeight;
+        case 4:
+            if (row == 0) return g_resamplerPredRatio;
+            if (row == 1) return g_resamplerFollowRadius;
+            if (row == 2) return g_resamplerLatencyMs;
+            if (row == 3) return g_resamplerReverseEma;
+            return g_resamplerFrequency;
+    }
+    return 0.0;
+}
+
+static double PluginStepAmount(int idx, int row) {
+    switch (idx) {
+        case 0: return 0.5;
+        case 1: case 2: return 5.0;
+        case 3: return 0.05;
+        case 4:
+            if (row == 0) return 0.05;
+            if (row == 1) return 0.5;
+            if (row == 2) return 1.0;
+            if (row == 3) return 0.05;
+            return 50.0;
+    }
+    return 1.0;
+}
+
+static void PluginSetParamValue(int idx, int row, double v) {
+    switch (idx) {
+        case 0:
+            g_extrapolationMm = ClampD(v, 0.0, g_transformConfig.unlock_limits ? 50.0 : 15.0);
+            g_extrapolation = g_extrapolationMm > 0.0;
+            break;
+        case 1:
+            g_filterPercent = static_cast<int>(ClampD(v, 0, g_transformConfig.unlock_limits ? 500 : 100));
+            break;
+        case 2:
+            g_motionFilterPercent = static_cast<int>(ClampD(v, 0, g_transformConfig.unlock_limits ? 500 : 100));
+            break;
+        case 3:
+            g_reconEmaWeight = ClampD(v, 0.05, 1.0);
+            break;
+        case 4:
+            if (row == 0) g_resamplerPredRatio = ClampD(v, 0.0, 1.0);
+            else if (row == 1) g_resamplerFollowRadius = ClampD(v, 0.0, 50.0);
+            else if (row == 2) g_resamplerLatencyMs = ClampD(v, 0.0, 100.0);
+            else if (row == 3) g_resamplerReverseEma = ClampD(v, 0.05, 1.0);
+            else g_resamplerFrequency = ClampD(v, 1.0, 1000000.0);
+            break;
+    }
+}
+
+static LRESULT CALLBACK PluginValDragProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
+    static double startVal = 0.0;
+    static int startX = 0;
+    static int row = 0;
+    switch (msg) {
+        case WM_LBUTTONDOWN: {
+            row = static_cast<int>(GetWindowLongPtrA(h, GWLP_USERDATA));
+            startX = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+            startVal = PluginGetParamValue(g_plSelected, row);
+            SetCapture(h);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (GetCapture() == h) {
+                const int dx = static_cast<int>(static_cast<short>(LOWORD(lParam))) - startX;
+                const double step = PluginStepAmount(g_plSelected, row) / 4.0;
+                PluginSetParamValue(g_plSelected, row, startVal + dx * step);
+                char buf[32];
+                PluginGetParam(g_plSelected, row, buf, sizeof(buf));
+                SetWindowTextA(h, buf);
+                InvalidateRect(h, NULL, TRUE);
+            }
+            break;
+        }
+        case WM_LBUTTONUP: {
+            if (GetCapture() == h) {
+                ReleaseCapture();
+                SaveConfig();
+            }
+            break;
+        }
+    }
+    return CallWindowProcA(g_origPluginValProc, h, msg, wParam, lParam);
+}
+
 static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_COMMAND: {
@@ -4009,19 +4101,19 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 return 0;
             }
             if (id == PL_ENABLE_CHK) {
-                PluginSetEnabled(g_plSelected, SendMessageA(g_plEnableChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                PluginSetEnabled(g_plSelected, !PluginIsEnabled(g_plSelected));
                 InvalidateRect(g_plEnableChk, NULL, TRUE);
                 SaveConfig();
                 return 0;
             }
             if (id == PL_MAXFREQ_CHK) {
-                g_resamplerMaxFreq = (SendMessageA(g_plMaxFreqChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                g_resamplerMaxFreq = !g_resamplerMaxFreq;
                 InvalidateRect(g_plMaxFreqChk, NULL, TRUE);
                 SaveConfig();
                 return 0;
             }
             if (id == PL_LOGSTATS_CHK) {
-                g_resamplerLogStats = (SendMessageA(g_plLogStatsChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                g_resamplerLogStats = !g_resamplerLogStats;
                 InvalidateRect(g_plLogStatsChk, NULL, TRUE);
                 SaveConfig();
                 return 0;
@@ -4103,6 +4195,8 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             break;
         }
+        case WM_CTLCOLORBTN:
+            return reinterpret_cast<LRESULT>(g_hBrushBg);
         case WM_CTLCOLORSTATIC: {
             HDC hdc = reinterpret_cast<HDC>(wParam);
             SetTextColor(hdc, g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225));
@@ -4174,6 +4268,15 @@ static void ShowPluginManager(HWND parent) {
             SendMessageA(g_plRowDec[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
             SendMessageA(g_plRowVal[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
             SendMessageA(g_plRowInc[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+        }
+
+        // Subclass value buttons: drag horizontally to adjust, like the main window
+        for (int i = 0; i < 5; i++) {
+            SetWindowLongPtrA(g_plRowVal[i], GWLP_USERDATA, static_cast<LONG_PTR>(i));
+            if (!g_origPluginValProc) {
+                g_origPluginValProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(g_plRowVal[i], GWLP_WNDPROC));
+            }
+            SetWindowLongPtrA(g_plRowVal[i], GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(PluginValDragProc));
         }
 
         g_plCreated = true;

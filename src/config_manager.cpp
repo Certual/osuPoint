@@ -592,7 +592,7 @@ void LoadConfig() {
             else if (key == "resampler_reverse_ema" || key == "reverse_ema") { g_resamplerReverseEma = val; }
             else if (key == "resampler_maxfreq" || key == "maximize_frequency") { g_resamplerMaxFreq = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "resampler_logstats" || key == "log_stats") { g_resamplerLogStats = (std::atoi(valStr.c_str()) != 0); }
-            else if (key == "resampler_frequency" || key == "frequency") { g_resamplerFrequency = std::clamp(val, 50.0, 1000.0); }
+            else if (key == "resampler_frequency" || key == "frequency") { g_resamplerFrequency = std::clamp(val, 1.0, 1000000.0); }
             else if (key == "unlock_limits") { g_unlockLimits = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "extrapolation_mm" || key == "extrapolate_mm") {
                 g_extrapolationMm = val;

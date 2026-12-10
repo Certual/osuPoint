@@ -2175,10 +2175,16 @@ void UpdateAppFonts(int dpi) {
             DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
     }
 
-    // v0.1.0 font: Segoe UI 15px semibold - used by the Classic theme
-    g_hFontClassic = CreateFontA(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+    // Classic theme font: same metrics as the regular UI font so text is
+    // centered identically in all bases (was 15px semibold, non-DPI-scaled).
+    g_hFontClassic = CreateFontA(hMain, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+        DEFAULT_PITCH | FF_DONTCARE, "Segoe UI Variable Text");
+    if (!g_hFontClassic) {
+        g_hFontClassic = CreateFontA(hMain, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+    }
     if (!g_hFontClassic) {
         g_hFontClassic = g_hFont;
     }

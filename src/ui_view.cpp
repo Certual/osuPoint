@@ -3770,10 +3770,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 static HWND g_hPluginWnd = NULL;
 static HWND g_plList = NULL;
-static HWND g_plDesc = NULL;
 static HWND g_plEnableChk = NULL;
 static HWND g_plMaxFreqChk = NULL;
 static HWND g_plLogStatsChk = NULL;
+static const int PL_DESC_AREA_H = 60;
+static int g_plDescScroll = 0;
+static int g_plDescFullH = 0;
 static HWND g_plRowLbl[5] = {}, g_plRowDec[5] = {}, g_plRowVal[5] = {}, g_plRowInc[5] = {};
 static int g_plSelected = 0;
 static bool g_plCreated = false;
@@ -3918,7 +3920,15 @@ static void PluginStep(int idx, int row, bool increment) {
 
 static void PluginShowSettings() {
     const int idx = g_plSelected;
-    SetWindowTextA(g_plDesc, PluginDesc(idx));
+    // Measure description height for the scrollable text area (fixed width 405 - 16 padding).
+    HDC hdc = GetDC(g_hPluginWnd);
+    HFONT oldFont = (HFONT)SelectObject(hdc, g_hFont);
+    RECT calc = { 0, 0, 389, 0 };
+    DrawTextA(hdc, PluginDesc(idx), -1, &calc, DT_CALCRECT | DT_WORDBREAK);
+    SelectObject(hdc, oldFont);
+    ReleaseDC(g_hPluginWnd, hdc);
+    g_plDescFullH = (calc.bottom - calc.top);
+    g_plDescScroll = 0;
     SendMessageA(g_plEnableChk, BM_SETCHECK, PluginIsEnabled(idx) ? BST_CHECKED : BST_UNCHECKED, 0);
     const int rows = PluginRowCount(idx);
     for (int i = 0; i < 5; i++) {
@@ -4195,6 +4205,57 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             break;
         }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            FillRect(hdc, &ps.rcPaint, g_hBrushBg);
+            // Description "vessel": fixed area, text scrolls inside it.
+            RECT area = { 200, 10, 605, 10 + PL_DESC_AREA_H };
+            FillRect(hdc, &area, g_hBrushBg);
+            HBRUSH bg = CreateSolidBrush(COLOR_EDIT_BG);
+            HPEN pen = CreatePen(PS_SOLID, 1, COLOR_BORDER);
+            HGDIOBJ ob = SelectObject(hdc, bg);
+            HGDIOBJ op = SelectObject(hdc, pen);
+            RoundRect(hdc, area.left, area.top, area.right, area.bottom, 6, 6);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(bg);
+            DeleteObject(pen);
+
+            const int savedDC = SaveDC(hdc);
+            IntersectClipRect(hdc, area.left + 6, area.top + 6, area.right - 6, area.bottom - 6);
+            SetTextColor(hdc, g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225));
+            SetBkMode(hdc, TRANSPARENT);
+            RECT textRc = { area.left + 8, area.top + 6 - g_plDescScroll, area.right - 8, area.top + 6 - g_plDescScroll + g_plDescFullH };
+            SelectObject(hdc, g_hFont);
+            DrawTextA(hdc, PluginDesc(g_plSelected), -1, &textRc, DT_LEFT | DT_WORDBREAK);
+            RestoreDC(hdc, savedDC);
+
+            // thin scroll indicator when the text overflows
+            if (g_plDescFullH > PL_DESC_AREA_H) {
+                const int trackH = PL_DESC_AREA_H - 8;
+                const int maxScroll = g_plDescFullH - PL_DESC_AREA_H;
+                const int thumbH = (std::max)(12, trackH * PL_DESC_AREA_H / g_plDescFullH);
+                const int thumbY = area.top + 4 + (trackH - thumbH) * g_plDescScroll / maxScroll;
+                RECT thumb = { area.right - 12, thumbY, area.right - 8, thumbY + thumbH };
+                HBRUSH tb = CreateSolidBrush(g_colorAccent);
+                FillRect(hdc, &thumb, tb);
+                DeleteObject(tb);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            const int delta = static_cast<int>(static_cast<short>(HIWORD(wParam)));
+            const int maxScroll = (g_plDescFullH > PL_DESC_AREA_H) ? g_plDescFullH - PL_DESC_AREA_H : 0;
+            if (maxScroll > 0) {
+                g_plDescScroll -= (delta / 120) * 14;
+                if (g_plDescScroll < 0) g_plDescScroll = 0;
+                if (g_plDescScroll > maxScroll) g_plDescScroll = maxScroll;
+                InvalidateRect(hwnd, NULL, TRUE);
+            }
+            return 0;
+        }
         case WM_CTLCOLORBTN:
             return reinterpret_cast<LRESULT>(g_hBrushBg);
         case WM_CTLCOLORSTATIC: {
@@ -4242,8 +4303,6 @@ static void ShowPluginManager(HWND parent) {
 
         g_plList = CreateWindowA("LISTBOX", NULL, WS_CHILD | WS_VISIBLE | LBS_NOTIFY | WS_VSCROLL | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED,
             10, 10, 170, 276, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_LIST), NULL, NULL);
-        g_plDesc = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE,
-            200, 10, 405, 60, g_hPluginWnd, NULL, NULL, NULL);
         g_plEnableChk = CreateWindowA("BUTTON", "Enabled", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             200, 72, 120, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ENABLE_CHK), NULL, NULL);
         for (int i = 0; i < 5; i++) {
@@ -4261,7 +4320,7 @@ static void ShowPluginManager(HWND parent) {
         for (int i = 0; i < 5; i++) {
             SendMessageA(g_plList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(PluginName(i)));
         }
-        HWND fontCtrls[] = { g_plList, g_plDesc, g_plEnableChk, g_plMaxFreqChk, g_plLogStatsChk };
+        HWND fontCtrls[] = { g_plList, g_plEnableChk, g_plMaxFreqChk, g_plLogStatsChk };
         for (HWND h : fontCtrls) SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
         for (int i = 0; i < 4; i++) {
             SendMessageA(g_plRowLbl[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);

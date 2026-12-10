@@ -1019,6 +1019,7 @@ void InputDispatchThread(std::stop_token stoken) {
     uint64_t resLastEmitQpc = 0;
     bool resEmitInit = false;
     double resEmitX = 0.0, resEmitY = 0.0;
+    uint64_t reconLastQpc = 0;
     RuntimeTabletSpec localSpec = g_specStore.Load();
     uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
@@ -1559,6 +1560,13 @@ void InputDispatchThread(std::stop_token stoken) {
             double plX = _mm_cvtsd_f64(vout);
             double plY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
 
+            // Reset plugin state after a report gap (pen lift / re-enter),
+            // otherwise the first sample of a new stroke warps the cursor.
+            const uint64_t gapLimit = static_cast<uint64_t>(g_qpcFreq.QuadPart / 10);
+            if (reconInit && reconLastQpc > 0 && curNowQpc - reconLastQpc > gapLimit) reconInit = false;
+            if (resInit && resLastQpc > 0 && curNowQpc - resLastQpc > gapLimit) resInit = false;
+            reconLastQpc = curNowQpc;
+
             if (g_reconEnabled && g_reconEmaWeight < 0.999) {
                 const double w = g_reconEmaWeight;
                 if (!reconInit) {
@@ -1648,6 +1656,9 @@ void InputDispatchThread(std::stop_token stoken) {
             }
 
             vout = _mm_set_pd(plY, plX);
+            // Plugin output (reverse EMA / prediction) must stay clamped too,
+            // otherwise a single spike warps the cursor off-screen.
+            vout = _mm_min_pd(_mm_max_pd(vout, vZero), vMaxVal);
         }
 
         const __m128i vi = _mm_cvttpd_epi32(vout);

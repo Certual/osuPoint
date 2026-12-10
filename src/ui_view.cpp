@@ -351,16 +351,19 @@ static void AdjustWindowRectForDpi(LPRECT prc, DWORD style, int dpi) noexcept {
 }
 
 static void TriggerBackingRedraw(HWND hwnd) {
+    // Only the parent background changes here (opacity/backing pixels).
+    // Children keep their own pixels; invalidating them on every step made
+    // each control repaint at its own time - the staggered/tearing effect.
     if (s_isDraggingVal) {
         // Dragging a value field: skip the config write and the synchronous
         // full redraw per step; WM_LBUTTONUP does one final heavy pass.
         g_backingDirty = true;
-        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_NOCHILDREN | RDW_NOERASE);
         return;
     }
     SaveConfig();
     RenderBackingBuffer(hwnd);
-    RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+    RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_NOCHILDREN | RDW_NOERASE);
     UpdatePluginManagerTheme();
 }
 
@@ -2962,7 +2965,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_backingDirty = true;
         UpdateAppFonts(newDpi);
         RelayoutUI(hwnd);
-        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         return 0;
     }
     if (msg == WM_DEVICECHANGE) {
@@ -3409,7 +3412,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RefreshPaletteCombo();
                 SaveConfig();
                 g_backingDirty = true;
-                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
             }
         }
         if (LOWORD(wParam) == 1017) {
@@ -3424,7 +3427,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RefreshPaletteCombo();
                 SaveConfig();
                 g_backingDirty = true;
-                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
             }
         }
         if (LOWORD(wParam) == 1018) {
@@ -3433,7 +3436,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 DeleteCustomPalette(pBuf);
                 RefreshPaletteCombo();
                 g_backingDirty = true;
-                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
             }
         }
         if (LOWORD(wParam) == 1019) g_uiOpacity = (std::max)(0, g_uiOpacity - 5);
@@ -3952,14 +3955,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_hBrushPreviewBezel = CreateSolidBrush(g_theme.previewBezel);
         g_hBrushPreviewActive = CreateSolidBrush(g_theme.previewActive);
         g_backingDirty = true;
-        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         if (p >= 1.0) {
             // Animation done: exact target colors, timer killed - zero overhead
             KillTimer(hwnd, THEME_ANIM_TIMER_ID);
             s_themeAnim = false;
             g_theme = s_themeTo;
             g_backingDirty = true;
-            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         }
         return 0;
     }
@@ -3967,7 +3970,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         UpdateSystemAccentPalette();
         RefreshPaletteCombo();
         g_backingDirty = true;
-        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         return 0;
     }
     if (msg == WM_POWERBROADCAST) {

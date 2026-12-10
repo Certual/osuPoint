@@ -1230,9 +1230,10 @@ static void DrawPreview(HDC hdc) {
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
         if (isClassic) {
-            // v0.1.0: small white dot at the center (no cross)
-            Gdiplus::SolidBrush centerDot(Gdiplus::Color(255, 255, 255, 255));
-            g.FillEllipse(&centerDot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+            // v0.1.0: thick white crosshair at the center
+            Gdiplus::Pen centerPen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
+            g.DrawLine(&centerPen, cx - 7.0f, cy, cx + 7.0f, cy);
+            g.DrawLine(&centerPen, cx, cy - 7.0f, cx, cy + 7.0f);
         } else {
             Gdiplus::Pen centerPen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
             centerPen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -1257,13 +1258,19 @@ static void DrawPreview(HDC hdc) {
         }
 
         if (isClassic) {
-            // small diagonal arrows at the corners, pointing outward
+            // small diagonal arrows at the preview panel corners (tablet model)
             Gdiplus::Pen arrowPen(Gdiplus::Color(255, 255, 255, 255), 1.5f);
             const float dirs[4][2] = { {-1.0f,-1.0f}, {1.0f,-1.0f}, {1.0f,1.0f}, {-1.0f,1.0f} };
+            const float pc[4][2] = {
+                { static_cast<float>(body_x), static_cast<float>(body_y) },
+                { static_cast<float>(body_x + body_w), static_cast<float>(body_y) },
+                { static_cast<float>(body_x + body_w), static_cast<float>(body_y + body_h) },
+                { static_cast<float>(body_x), static_cast<float>(body_y + body_h) }
+            };
             for (int i = 0; i < 4; ++i) {
-                const float px = gfPts[i].X;
-                const float py = gfPts[i].Y;
-                g.DrawLine(&arrowPen, px, py, px + dirs[i][0] * 7.0f, py + dirs[i][1] * 7.0f);
+                const float px = pc[i][0];
+                const float py = pc[i][1];
+                g.DrawLine(&arrowPen, px, py, px + dirs[i][0] * 9.0f, py + dirs[i][1] * 9.0f);
             }
             // area size in mm, right below the shape
             char mmBuf[64];
@@ -3691,7 +3698,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             SetBkMode(pDIS->hDC, TRANSPARENT);
             SetTextColor(pDIS->hDC, pressed ? RGB(255, 255, 255) : COLOR_TEXT);
-            SelectObject(pDIS->hDC, (pDIS->CtlID != 1001) ? g_hFontSmall : g_hFont);
+            SelectObject(pDIS->hDC, (pDIS->CtlID != 1001 && !isClassicBtn) ? g_hFontSmall : g_hFont);
 
             char btnText[64] = "";
             GetWindowTextA(pDIS->hwndItem, btnText, sizeof(btnText));
@@ -3753,13 +3760,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
 
-            if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
-                Rectangle(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
-            } else {
+            const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
+            if (isClassicChk) {
                 RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
+            } else {
+                Rectangle(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
             }
 
-            if (isChecked) {
+            if (isChecked && !isClassicChk) {
                 HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
                 HGDIOBJ oldWhitePen = SelectObject(pDIS->hDC, whitePen);
                 int bx = boxRc.left;

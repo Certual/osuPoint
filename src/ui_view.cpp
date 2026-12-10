@@ -4683,9 +4683,9 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     wc.lpszClassName = "osuPoint_Driver";
     RegisterClassA(&wc);
 
-    // No WS_CLIPCHILDREN: it conflicts with WS_EX_COMPOSITED, which needs the
-    // parent to paint the full surface so the whole tree lands as one frame.
-    DWORD winStyle = (WS_OVERLAPPEDWINDOW ^ (WS_THICKFRAME | WS_MAXIMIZEBOX));
+    // WS_CLIPCHILDREN is required: without it the parent's WM_PAINT blit
+    // covers child windows that are not invalidated (parent-only repaints).
+    DWORD winStyle = (WS_OVERLAPPEDWINDOW ^ (WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CLIPCHILDREN;
     RECT winRc = { 0, 0, BASE_WIDTH, BASE_HEIGHT };
     AdjustWindowRect(&winRc, winStyle, FALSE);
     int winWidth = winRc.right - winRc.left;

@@ -3574,6 +3574,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ShutdownDriver();
         }
     }
+    if (msg == WM_CTLCOLORBTN) {
+        // owner-drawn buttons paint fully in WM_DRAWITEM; a hollow brush
+        // prevents the default erase fill from flashing them
+        return reinterpret_cast<LRESULT>(GetStockObject(HOLLOW_BRUSH));
+    }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) {
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, COLOR_TEXT);

@@ -3867,12 +3867,20 @@ static void PluginSetEnabled(int idx, bool on) {
             UpdateExtrapolateDisplay();
             break;
         case 1:
-            if (on && g_filterPercent <= 0) g_filterPercent = 20;
+            if (on) {
+                if (g_filterPercent <= 0) g_filterPercent = 20;
+            } else {
+                g_filterPercent = 0;
+            }
             g_transformConfig.filter_percent = g_filterPercent;
             UpdateAntiNoiseDisplay();
             break;
         case 2:
-            if (on && g_motionFilterPercent <= 0) g_motionFilterPercent = 20;
+            if (on) {
+                if (g_motionFilterPercent <= 0) g_motionFilterPercent = 20;
+            } else {
+                g_motionFilterPercent = 0;
+            }
             g_transformConfig.motion_filter_percent = g_motionFilterPercent;
             UpdateMotionFilterDisplay();
             break;

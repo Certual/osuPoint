@@ -214,6 +214,8 @@ static const BuiltinTabletDef s_builtinTablets[] = {
     { 0x256C, 0x0068, 53340, 33340, 266.70, 166.70, 12, 0x08, 2, 4, "Huion H1061P", nullptr, nullptr },
     { 0x256C, 0x0066, 32000, 20000, 160.00, 100.00, 12, 0x08, 2, 4, "Huion H641P", nullptr, nullptr },
     { 0x256C, 0x0067, 44200, 27600, 221.00, 138.00, 12, 0x08, 2, 4, "Huion H951P", nullptr, nullptr },
+    { 0x256C, 0x006D, 50800, 31750, 254.00, 158.75, 12, 0x08, 2, 4, "Huion HS610 (L610)", nullptr, nullptr },
+    { 0x256C, 0x006E, 50800, 31750, 254.00, 158.75, 12, 0x08, 2, 4, "Huion HS610 (L610)", nullptr, nullptr },
     { 0x256C, 0x2008, 58760, 33040, 293.80, 165.20, 14, 0x08, 2, 4, "Huion Kamvas 13 (Gen 3)", nullptr, nullptr },
     { 0x256C, 0x006B, 81792, 46006, 408.96, 230.03, 14, 0x08, 2, 4, "Huion Kamvas Pro 19 (4K)", nullptr, nullptr },
     { 0x256C, 0x0060, 53340, 33340, 266.70, 166.70, 12, 0x08, 2, 4, "Huion Q630M", nullptr, nullptr },

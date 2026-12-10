@@ -1202,6 +1202,15 @@ static void DrawPreview(HDC hdc) {
         ? static_cast<BYTE>(std::clamp(static_cast<int>(std::round(g_uiOpacity * 2.55)), 18, 255))
         : 55;
 
+    // Classic: solid accent fill, white 2px outline/dots/cross (v0.1.0 look)
+    const bool isClassic = (_stricmp(g_themeBase.c_str(), "classic") == 0);
+    const BYTE fillA = isClassic ? 255 : areaFillAlpha;
+    const BYTE lineA = isClassic ? 255 : outlineAlpha;
+    const float lineW = isClassic ? 2.0f : (g_uiOutline ? 1.35f : 1.6f);
+    const BYTE lineR = isClassic ? 255 : ar;
+    const BYTE lineG = isClassic ? 255 : ag;
+    const BYTE lineB = isClassic ? 255 : ab;
+
     if (g_antialiasing) {
         // Soft Edges: direct GDI+ antialiasing - same geometry and border
         // thickness as the non-AA path, just smoothly blended edges.
@@ -1210,15 +1219,15 @@ static void DrawPreview(HDC hdc) {
         g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
         if (!g_uiOutline) {
-            Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
+            Gdiplus::SolidBrush fillBrush(Gdiplus::Color(fillA, ar, ag, ab));
             g.FillPolygon(&fillBrush, gfPts, 4);
         }
 
-        Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
+        Gdiplus::Pen outlinePen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
         outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
         g.DrawPolygon(&outlinePen, gfPts, 4);
 
-        Gdiplus::Pen centerPen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
+        Gdiplus::Pen centerPen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
         centerPen.SetLineJoin(Gdiplus::LineJoinRound);
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
@@ -1228,8 +1237,11 @@ static void DrawPreview(HDC hdc) {
         if (!g_lockDrag) {
             float hr = static_cast<float>((std::max)(3, static_cast<int>(std::round(3.5 * g_uiScale))));
             COLORREF dotBg = g_isLightTheme ? RGB(40, 40, 48) : RGB(240, 240, 245);
-            Gdiplus::SolidBrush dotBrush(Gdiplus::Color(outlineAlpha, GetRValue(dotBg), GetGValue(dotBg), GetBValue(dotBg)));
-            Gdiplus::Pen dotPen(Gdiplus::Color(outlineAlpha, ar, ag, ab), 1.0f);
+            Gdiplus::SolidBrush dotBrush(Gdiplus::Color(lineA,
+                isClassic ? 255 : GetRValue(dotBg),
+                isClassic ? 255 : GetGValue(dotBg),
+                isClassic ? 255 : GetBValue(dotBg)));
+            Gdiplus::Pen dotPen(Gdiplus::Color(lineA, lineR, lineG, lineB), 1.0f);
             for (int i = 0; i < 4; ++i) {
                 float px = gfPts[i].X;
                 float py = gfPts[i].Y;
@@ -1239,14 +1251,16 @@ static void DrawPreview(HDC hdc) {
         }
     }
     else {
-        COLORREF accentOutCol = (g_uiOutlineOpacity != 0) ? BlendColor(g_colorAccent, g_theme.previewActive, outlineAlpha) : g_colorAccent;
-        HPEN accentOutPen = CreatePen(PS_SOLID, 1, accentOutCol);
-        HGDIOBJ oldBrush = SelectObject(hdc, g_uiOutline ? GetStockObject(HOLLOW_BRUSH) : g_hBrushAccentSubtle);
+        COLORREF accentOutCol = isClassic ? RGB(255, 255, 255)
+            : ((g_uiOutlineOpacity != 0) ? BlendColor(g_colorAccent, g_theme.previewActive, outlineAlpha) : g_colorAccent);
+        HPEN accentOutPen = CreatePen(PS_SOLID, isClassic ? 2 : 1, accentOutCol);
+        HGDIOBJ oldBrush = SelectObject(hdc,
+            g_uiOutline ? GetStockObject(HOLLOW_BRUSH) : (isClassic ? g_hBrushAccent : g_hBrushAccentSubtle));
         HGDIOBJ oldPen = SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
         Polygon(hdc, polyPts, 4);
 
         if (!g_lockDrag) {
-            SelectObject(hdc, g_hBrushText);
+            SelectObject(hdc, isClassic ? GetStockObject(WHITE_BRUSH) : g_hBrushText);
             SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccentThin);
             int hr = (std::max)(3, static_cast<int>(std::round(3.5 * g_uiScale)));
             for (int i = 0; i < 4; ++i) {

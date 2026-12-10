@@ -3820,7 +3820,7 @@ static const char* PluginDesc(int idx) {
         case 1: return "Anti-Noise (One-Euro style smoothing). Removes sensor jitter at low speeds without adding lag at high speeds. 0% = Off.";
         case 2: return "Adaptive motion filter. Smooths cursor movement based on speed with a configurable cutoff and velocity range. 0% = Off.";
         case 3: return "Reconstructor by X9VoiD - mathematically perfect anti-hardware-smoothing. Reverses the tablet's exponential moving average to restore the original input. Start at 0.5 and increase if the cursor overshoots on sudden stops.";
-        case 4: return "Temporal Resampler by shmkle - improves cursor clarity on high refresh rate monitors with minimal latency. Prediction Ratio projects the cursor forward between reports, Follow Radius clamps the lead, Smoothing Latency adds a hawku-style EMA, Reverse EMA removes hardware smoothing.";
+        case 4: return "Temporal Resampler by shmkle - improves cursor clarity on high refresh rate monitors with minimal latency. Prediction Ratio projects the cursor forward between reports, Follow Radius clamps the lead, Smoothing Latency adds a hawku-style EMA, Reverse EMA removes hardware smoothing, and Frequency sets the target output rate in Hz.";
     }
     return "";
 }

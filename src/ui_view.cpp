@@ -2070,9 +2070,6 @@ void SwitchTab(int tabIndex) {
     };
 
     HWND tuneControls[] = {
-        lblExtraLead, btnExtraVal,
-        lblAntiNoise, btnAntiNoiseVal,
-        lblMotionFilter, btnMotionFilterVal,
         lblSpin, btnSpinVal,
         lblRatioPrec, btnRatioPrecVal,
         btnPluginManager, chkPluginsBypass
@@ -3764,78 +3761,212 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 // ---------------------------------------------------------------------------
-// Plugin Manager popup (Reconstructor / Temporal Resampler)
+// Plugin Manager popup (Extrapolate / Anti-Noise / Motion Filter / Reconstructor / Temporal Resampler)
 // ---------------------------------------------------------------------------
 static HWND g_hPluginWnd = NULL;
-static HWND g_plReconChk = NULL, g_plReconDec = NULL, g_plReconVal = NULL, g_plReconInc = NULL;
-static HWND g_plResChk = NULL, g_plResChkMaxFreq = NULL;
-static HWND g_plPredDec = NULL, g_plPredVal = NULL, g_plPredInc = NULL;
-static HWND g_plRadDec = NULL, g_plRadVal = NULL, g_plRadInc = NULL;
-static HWND g_plLatDec = NULL, g_plLatVal = NULL, g_plLatInc = NULL;
-static HWND g_plREmaDec = NULL, g_plREmaVal = NULL, g_plREmaInc = NULL;
+static HWND g_plList = NULL;
+static HWND g_plDesc = NULL;
+static HWND g_plEnableChk = NULL;
+static HWND g_plMaxFreqChk = NULL;
+static HWND g_plRowLbl[4] = {}, g_plRowDec[4] = {}, g_plRowVal[4] = {}, g_plRowInc[4] = {};
+static int g_plSelected = 0;
 static bool g_plCreated = false;
 
 // control IDs inside the popup
 enum {
-    PL_RECON_CHK = 2001, PL_RECON_DEC = 2002, PL_RECON_VAL = 2003, PL_RECON_INC = 2004,
-    PL_RES_CHK = 2005, PL_PRED_DEC = 2006, PL_PRED_VAL = 2007, PL_PRED_INC = 2008,
-    PL_RAD_DEC = 2009, PL_RAD_VAL = 2010, PL_RAD_INC = 2011,
-    PL_LAT_DEC = 2012, PL_LAT_VAL = 2013, PL_LAT_INC = 2014,
-    PL_REMA_DEC = 2015, PL_REMA_VAL = 2016, PL_REMA_INC = 2017,
-    PL_RES_MAXFREQ_CHK = 2018
+    PL_LIST = 2000,
+    PL_ENABLE_CHK = 2001,
+    PL_MAXFREQ_CHK = 2002,
+    PL_ROW_BASE = 2100  // row i: dec = 2100 + i*3, val = +1, inc = +2
 };
 
 static double ClampD(double v, double lo, double hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
-static void UpdatePluginManagerLabels() {
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%.2f", g_reconEmaWeight);
-    SetWindowTextA(g_plReconVal, buf);
-    snprintf(buf, sizeof(buf), "%.2f", g_resamplerPredRatio);
-    SetWindowTextA(g_plPredVal, buf);
-    snprintf(buf, sizeof(buf), "%.1f mm", g_resamplerFollowRadius);
-    SetWindowTextA(g_plRadVal, buf);
-    snprintf(buf, sizeof(buf), "%.0f ms", g_resamplerLatencyMs);
-    SetWindowTextA(g_plLatVal, buf);
-    snprintf(buf, sizeof(buf), "%.2f", g_resamplerReverseEma);
-    SetWindowTextA(g_plREmaVal, buf);
+static const char* PluginName(int idx) {
+    switch (idx) {
+        case 0: return "Extrapolate";
+        case 1: return "Anti-Noise";
+        case 2: return "Motion Filter";
+        case 3: return "Reconstructor";
+        case 4: return "Temporal Resampler";
+    }
+    return "";
 }
 
-static void PluginAdjust(int id, bool increment) {
-    switch (id) {
-        case PL_RECON_DEC: case PL_RECON_INC:
-            g_reconEmaWeight = ClampD(g_reconEmaWeight + (increment ? 0.05 : -0.05), 0.05, 1.0);
+static const char* PluginDesc(int idx) {
+    switch (idx) {
+        case 0: return "Adaptive kinematic extrapolation. Predicts the cursor position between tablet reports using measured velocity. Useful on low report-rate tablets; adds a small amount of latency.";
+        case 1: return "Anti-Noise (One-Euro style smoothing). Removes sensor jitter at low speeds without adding lag at high speeds. 0% = Off.";
+        case 2: return "Adaptive motion filter. Smooths cursor movement based on speed with a configurable cutoff and velocity range. 0% = Off.";
+        case 3: return "Reconstructor by X9VoiD - mathematically perfect anti-hardware-smoothing. Reverses the tablet's exponential moving average to restore the original input. Start at 0.5 and increase if the cursor overshoots on sudden stops.";
+        case 4: return "Temporal Resampler by shmkle - improves cursor clarity on high refresh rate monitors with minimal latency. Prediction Ratio projects the cursor forward between reports, Follow Radius clamps the lead, Smoothing Latency adds a hawku-style EMA, Reverse EMA removes hardware smoothing.";
+    }
+    return "";
+}
+
+static int PluginRowCount(int idx) {
+    return (idx == 4) ? 4 : 1;
+}
+
+static const char* PluginParamName(int idx, int row) {
+    switch (idx) {
+        case 0: return "Lead:";
+        case 1: case 2: return "Strength:";
+        case 3: return "EMA Weight:";
+        case 4:
+            if (row == 0) return "Prediction Ratio:";
+            if (row == 1) return "Follow Radius:";
+            if (row == 2) return "Smoothing Latency:";
+            return "Reverse EMA:";
+    }
+    return "";
+}
+
+static bool PluginIsEnabled(int idx) {
+    switch (idx) {
+        case 0: return g_extrapolation && g_extrapolationMm > 0.0;
+        case 1: return g_filterPercent > 0;
+        case 2: return g_motionFilterPercent > 0;
+        case 3: return g_reconEnabled;
+        case 4: return g_resamplerEnabled;
+    }
+    return false;
+}
+
+static void PluginSetEnabled(int idx, bool on) {
+    switch (idx) {
+        case 0:
+            g_extrapolation = on;
+            if (on && g_extrapolationMm <= 0.0) g_extrapolationMm = 1.5;
+            if (!on) g_extrapolationMm = 0.0;
+            UpdateExtrapolateDisplay();
             break;
-        case PL_PRED_DEC: case PL_PRED_INC:
-            g_resamplerPredRatio = ClampD(g_resamplerPredRatio + (increment ? 0.05 : -0.05), 0.0, 1.0);
+        case 1:
+            if (on && g_filterPercent <= 0) g_filterPercent = 20;
+            UpdateAntiNoiseDisplay();
             break;
-        case PL_RAD_DEC: case PL_RAD_INC:
-            g_resamplerFollowRadius = ClampD(g_resamplerFollowRadius + (increment ? 0.5 : -0.5), 0.0, 50.0);
+        case 2:
+            if (on && g_motionFilterPercent <= 0) g_motionFilterPercent = 20;
+            UpdateMotionFilterDisplay();
             break;
-        case PL_LAT_DEC: case PL_LAT_INC:
-            g_resamplerLatencyMs = ClampD(g_resamplerLatencyMs + (increment ? 1.0 : -1.0), 0.0, 100.0);
-            break;
-        case PL_REMA_DEC: case PL_REMA_INC:
-            g_resamplerReverseEma = ClampD(g_resamplerReverseEma + (increment ? 0.05 : -0.05), 0.05, 1.0);
+        case 3: g_reconEnabled = on; break;
+        case 4: g_resamplerEnabled = on; break;
+    }
+}
+
+static void PluginGetParam(int idx, int row, char* buf, size_t cap) {
+    switch (idx) {
+        case 0: snprintf(buf, cap, "%.1f mm", g_extrapolationMm); break;
+        case 1: snprintf(buf, cap, "%d%%", g_filterPercent); break;
+        case 2: snprintf(buf, cap, "%d%%", g_motionFilterPercent); break;
+        case 3: snprintf(buf, cap, "%.2f", g_reconEmaWeight); break;
+        case 4:
+            if (row == 0) snprintf(buf, cap, "%.2f", g_resamplerPredRatio);
+            else if (row == 1) snprintf(buf, cap, "%.1f mm", g_resamplerFollowRadius);
+            else if (row == 2) snprintf(buf, cap, "%.0f ms", g_resamplerLatencyMs);
+            else snprintf(buf, cap, "%.2f", g_resamplerReverseEma);
             break;
     }
+}
+
+static void PluginStep(int idx, int row, bool increment) {
+    const int dir = increment ? 1 : -1;
+    switch (idx) {
+        case 0:
+            g_extrapolationMm = ClampD(g_extrapolationMm + dir * (g_transformConfig.unlock_limits ? 1.0 : 0.5), 0.0, g_transformConfig.unlock_limits ? 50.0 : 15.0);
+            g_extrapolation = g_extrapolationMm > 0.0;
+            break;
+        case 1:
+            g_filterPercent = static_cast<int>(ClampD(g_filterPercent + dir * 5, 0, g_transformConfig.unlock_limits ? 500 : 100));
+            break;
+        case 2:
+            g_motionFilterPercent = static_cast<int>(ClampD(g_motionFilterPercent + dir * 5, 0, g_transformConfig.unlock_limits ? 500 : 100));
+            break;
+        case 3:
+            g_reconEmaWeight = ClampD(g_reconEmaWeight + dir * 0.05, 0.05, 1.0);
+            break;
+        case 4:
+            if (row == 0) g_resamplerPredRatio = ClampD(g_resamplerPredRatio + dir * 0.05, 0.0, 1.0);
+            else if (row == 1) g_resamplerFollowRadius = ClampD(g_resamplerFollowRadius + dir * 0.5, 0.0, 50.0);
+            else if (row == 2) g_resamplerLatencyMs = ClampD(g_resamplerLatencyMs + dir * 1.0, 0.0, 100.0);
+            else g_resamplerReverseEma = ClampD(g_resamplerReverseEma + dir * 0.05, 0.05, 1.0);
+            break;
+    }
+}
+
+static void PluginShowSettings() {
+    const int idx = g_plSelected;
+    SendMessageA(g_plEnableChk, BM_SETCHECK, PluginIsEnabled(idx) ? BST_CHECKED : BST_UNCHECKED, 0);
+    const int rows = PluginRowCount(idx);
+    for (int i = 0; i < 4; i++) {
+        const bool show = i < rows;
+        if (g_plRowLbl[i]) ShowWindow(g_plRowLbl[i], show ? SW_SHOW : SW_HIDE);
+        if (g_plRowDec[i]) ShowWindow(g_plRowDec[i], show ? SW_SHOW : SW_HIDE);
+        if (g_plRowVal[i]) ShowWindow(g_plRowVal[i], show ? SW_SHOW : SW_HIDE);
+        if (g_plRowInc[i]) ShowWindow(g_plRowInc[i], show ? SW_SHOW : SW_HIDE);
+        if (show) {
+            SetWindowTextA(g_plRowLbl[i], PluginParamName(idx, i));
+            char buf[32];
+            PluginGetParam(idx, i, buf, sizeof(buf));
+            SetWindowTextA(g_plRowVal[i], buf);
+        }
+    }
+    const bool mf = (idx == 4);
+    if (g_plMaxFreqChk) {
+        ShowWindow(g_plMaxFreqChk, mf ? SW_SHOW : SW_HIDE);
+        if (mf) SendMessageA(g_plMaxFreqChk, BM_SETCHECK, g_resamplerMaxFreq ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    SetWindowTextA(g_plDesc, PluginDesc(idx));
 }
 
 static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_COMMAND: {
             const int id = LOWORD(wParam);
-            const bool inc = (id == PL_RECON_INC || id == PL_PRED_INC || id == PL_RAD_INC ||
-                              id == PL_LAT_INC || id == PL_REMA_INC);
-            PluginAdjust(id, inc);
-            if (id == PL_RECON_CHK) g_reconEnabled = (SendMessageA(g_plReconChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            if (id == PL_RES_CHK) g_resamplerEnabled = (SendMessageA(g_plResChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            if (id == PL_RES_MAXFREQ_CHK) g_resamplerMaxFreq = (SendMessageA(g_plResChkMaxFreq, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            UpdatePluginManagerLabels();
-            SaveConfig();
-            return 0;
+            if (id == PL_LIST && HIWORD(wParam) == LBN_SELCHANGE) {
+                const int sel = static_cast<int>(SendMessageA(g_plList, LB_GETCURSEL, 0, 0));
+                if (sel >= 0) {
+                    g_plSelected = sel;
+                    PluginShowSettings();
+                }
+                return 0;
+            }
+            if (id == PL_ENABLE_CHK) {
+                PluginSetEnabled(g_plSelected, SendMessageA(g_plEnableChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                SaveConfig();
+                return 0;
+            }
+            if (id == PL_MAXFREQ_CHK) {
+                g_resamplerMaxFreq = (SendMessageA(g_plMaxFreqChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                SaveConfig();
+                return 0;
+            }
+            if (id >= PL_ROW_BASE && id < PL_ROW_BASE + 12) {
+                const int rel = id - PL_ROW_BASE;
+                const int row = rel / 3;
+                const bool inc = (rel % 3) == 2;
+                PluginStep(g_plSelected, row, inc);
+                char buf[32];
+                PluginGetParam(g_plSelected, row, buf, sizeof(buf));
+                SetWindowTextA(g_plRowVal[row], buf);
+                SaveConfig();
+                return 0;
+            }
+            break;
+        }
+        case WM_CTLCOLORSTATIC: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(hdc, g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225));
+            SetBkColor(hdc, g_isLightTheme ? RGB(245, 245, 245) : RGB(32, 32, 36));
+            return reinterpret_cast<LRESULT>(g_hBrushBg);
+        }
+        case WM_CTLCOLORLISTBOX: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(hdc, g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225));
+            SetBkColor(hdc, g_isLightTheme ? RGB(245, 245, 245) : RGB(32, 32, 36));
+            return reinterpret_cast<LRESULT>(g_hBrushBg);
         }
         case WM_CLOSE:
             ShowWindow(hwnd, SW_HIDE);
@@ -3854,62 +3985,45 @@ static void ShowPluginManager(HWND parent) {
         wc.lpszClassName = "osuPoint_Plugins";
         RegisterClassA(&wc);
 
-        RECT rc = { 0, 0, 340, 268 };
+        RECT rc = { 0, 0, 620, 276 };
         AdjustWindowRect(&rc, WS_CAPTION | WS_SYSMENU, FALSE);
         g_hPluginWnd = CreateWindowA("osuPoint_Plugins", "osu!Point - Plugin Manager",
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
             rc.right - rc.left, rc.bottom - rc.top, parent, NULL, wc.hInstance, NULL);
 
-        auto mkChk = [&](int id, const char* label, int x, int y, int w) {
-            HWND h = CreateWindowA("BUTTON", label, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                x, y, w, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(id), NULL, NULL);
-            SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
-            return h;
-        };
-        auto mkLbl = [&](const char* label, int x, int y) {
-            HWND h = CreateWindowA("STATIC", label, WS_CHILD | WS_VISIBLE, x, y + 3, 110, 18, g_hPluginWnd, NULL, NULL, NULL);
-            SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
-        };
+        g_plList = CreateWindowA("LISTBOX", NULL, WS_CHILD | WS_VISIBLE | LBS_NOTIFY | WS_VSCROLL | LBS_HASSTRINGS,
+            10, 10, 170, 240, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_LIST), NULL, NULL);
+        g_plDesc = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE,
+            200, 10, 405, 52, g_hPluginWnd, NULL, NULL, NULL);
+        g_plEnableChk = CreateWindowA("BUTTON", "Enabled", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+            200, 72, 120, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ENABLE_CHK), NULL, NULL);
+        for (int i = 0; i < 4; i++) {
+            const int y = 100 + i * 28;
+            g_plRowLbl[i] = CreateWindowA("STATIC", "", WS_CHILD, 200, y + 3, 150, 18, g_hPluginWnd, NULL, NULL, NULL);
+            g_plRowDec[i] = CreateWindowA("BUTTON", "-", WS_CHILD | BS_PUSHBUTTON, 356, y, 28, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3), NULL, NULL);
+            g_plRowVal[i] = CreateWindowA("BUTTON", "", WS_CHILD | BS_PUSHBUTTON, 386, y, 70, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3 + 1), NULL, NULL);
+            g_plRowInc[i] = CreateWindowA("BUTTON", "+", WS_CHILD | BS_PUSHBUTTON, 458, y, 28, 22, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_ROW_BASE + i * 3 + 2), NULL, NULL);
+        }
+        g_plMaxFreqChk = CreateWindowA("BUTTON", "Maximize Frequency", WS_CHILD | BS_AUTOCHECKBOX,
+            200, 220, 200, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_MAXFREQ_CHK), NULL, NULL);
 
-        g_plReconChk = mkChk(PL_RECON_CHK, "Reconstructor (anti-hardware-smoothing)", 12, 10, 310);
-        mkLbl("EMA Weight:", 12, 36);
-        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 34, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RECON_DEC)), NULL, NULL);
-        g_plReconVal = CreateWindowA("BUTTON", "0.50", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 34, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RECON_VAL)), NULL, NULL);
-        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 34, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RECON_INC)), NULL, NULL);
-
-        g_plResChk = mkChk(PL_RES_CHK, "Temporal Resampler", 12, 66, 310);
-        mkLbl("Prediction Ratio:", 12, 92);
-        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 90, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_PRED_DEC)), NULL, NULL);
-        g_plPredVal = CreateWindowA("BUTTON", "0.50", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 90, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_PRED_VAL)), NULL, NULL);
-        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 90, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_PRED_INC)), NULL, NULL);
-        mkLbl("Follow Radius:", 12, 118);
-        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 116, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RAD_DEC)), NULL, NULL);
-        g_plRadVal = CreateWindowA("BUTTON", "0.0 mm", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 116, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RAD_VAL)), NULL, NULL);
-        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 116, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_RAD_INC)), NULL, NULL);
-        mkLbl("Smoothing Latency:", 12, 144);
-        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 142, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_LAT_DEC)), NULL, NULL);
-        g_plLatVal = CreateWindowA("BUTTON", "0 ms", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 142, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_LAT_VAL)), NULL, NULL);
-        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 142, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_LAT_INC)), NULL, NULL);
-        mkLbl("Reverse EMA:", 12, 170);
-        CreateWindowA("BUTTON", "-", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 126, 168, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_REMA_DEC)), NULL, NULL);
-        g_plREmaVal = CreateWindowA("BUTTON", "1.00", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 156, 168, 50, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_REMA_VAL)), NULL, NULL);
-        CreateWindowA("BUTTON", "+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 208, 168, 28, 22, g_hPluginWnd, reinterpret_cast<HMENU>(static_cast<LONG_PTR>(PL_REMA_INC)), NULL, NULL);
-        g_plResChkMaxFreq = mkChk(PL_RES_MAXFREQ_CHK, "Maximize Frequency", 12, 196, 180);
-
-        // apply font to value buttons
-        HWND valBtns[] = { g_plReconVal, g_plPredVal, g_plRadVal, g_plLatVal, g_plREmaVal };
-        for (HWND h : valBtns) SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
-        SendMessageA(g_plReconChk, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
-        SendMessageA(g_plResChk, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
-        SendMessageA(g_plResChkMaxFreq, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+        for (int i = 0; i < 5; i++) {
+            SendMessageA(g_plList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(PluginName(i)));
+        }
+        HWND fontCtrls[] = { g_plList, g_plDesc, g_plEnableChk, g_plMaxFreqChk };
+        for (HWND h : fontCtrls) SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+        for (int i = 0; i < 4; i++) {
+            SendMessageA(g_plRowLbl[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+            SendMessageA(g_plRowDec[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+            SendMessageA(g_plRowVal[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+            SendMessageA(g_plRowInc[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);
+        }
 
         g_plCreated = true;
     }
 
-    SendMessageA(g_plReconChk, BM_SETCHECK, g_reconEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageA(g_plResChk, BM_SETCHECK, g_resamplerEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageA(g_plResChkMaxFreq, BM_SETCHECK, g_resamplerMaxFreq ? BST_CHECKED : BST_UNCHECKED, 0);
-    UpdatePluginManagerLabels();
+    SendMessageA(g_plList, LB_SETCURSEL, g_plSelected, 0);
+    PluginShowSettings();
     ShowWindow(g_hPluginWnd, SW_SHOW);
     SetForegroundWindow(g_hPluginWnd);
 }

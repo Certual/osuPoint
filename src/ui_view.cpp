@@ -3862,14 +3862,18 @@ static void PluginSetEnabled(int idx, bool on) {
             g_extrapolation = on;
             if (on && g_extrapolationMm <= 0.0) g_extrapolationMm = 1.5;
             if (!on) g_extrapolationMm = 0.0;
+            g_transformConfig.extrapolation = g_extrapolation;
+            g_transformConfig.extrapolation_mm = g_extrapolationMm;
             UpdateExtrapolateDisplay();
             break;
         case 1:
             if (on && g_filterPercent <= 0) g_filterPercent = 20;
+            g_transformConfig.filter_percent = g_filterPercent;
             UpdateAntiNoiseDisplay();
             break;
         case 2:
             if (on && g_motionFilterPercent <= 0) g_motionFilterPercent = 20;
+            g_transformConfig.motion_filter_percent = g_motionFilterPercent;
             UpdateMotionFilterDisplay();
             break;
         case 3: g_reconEnabled = on; break;
@@ -3899,12 +3903,16 @@ static void PluginStep(int idx, int row, bool increment) {
         case 0:
             g_extrapolationMm = ClampD(g_extrapolationMm + dir * (g_transformConfig.unlock_limits ? 1.0 : 0.5), 0.0, g_transformConfig.unlock_limits ? 50.0 : 15.0);
             g_extrapolation = g_extrapolationMm > 0.0;
+            g_transformConfig.extrapolation = g_extrapolation;
+            g_transformConfig.extrapolation_mm = g_extrapolationMm;
             break;
         case 1:
             g_filterPercent = static_cast<int>(ClampD(g_filterPercent + dir * 5, 0, g_transformConfig.unlock_limits ? 500 : 100));
+            g_transformConfig.filter_percent = g_filterPercent;
             break;
         case 2:
             g_motionFilterPercent = static_cast<int>(ClampD(g_motionFilterPercent + dir * 5, 0, g_transformConfig.unlock_limits ? 500 : 100));
+            g_transformConfig.motion_filter_percent = g_motionFilterPercent;
             break;
         case 3:
             g_reconEmaWeight = ClampD(g_reconEmaWeight + dir * 0.05, 0.05, 1.0);
@@ -3954,6 +3962,8 @@ static void PluginShowSettings() {
         ShowWindow(g_plLogStatsChk, mf ? SW_SHOW : SW_HIDE);
         if (mf) SendMessageA(g_plLogStatsChk, BM_SETCHECK, g_resamplerLogStats ? BST_CHECKED : BST_UNCHECKED, 0);
     }
+    // Repaint the parent-drawn description so it follows the selected plugin.
+    InvalidateRect(g_hPluginWnd, NULL, TRUE);
 }
 
 static void DrawPluginPush(const DRAWITEMSTRUCT* pDIS, const char* label) {

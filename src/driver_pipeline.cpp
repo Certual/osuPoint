@@ -1528,6 +1528,29 @@ void InputDispatchThread(std::stop_token stoken) {
             vout = FmaddPd(vfx, vmx, FmaddPd(vfy, vmy, vmc));
         }
 
+        // Reconstructor: reverse hardware EMA smoothing on the device stream
+        // (OTD order - runs before extrapolation and anti-noise filters).
+        if (cachedPluginsActive && g_reconEnabled && g_reconEmaWeight < 0.999) [[unlikely]] {
+            const uint64_t reconGap = static_cast<uint64_t>(g_qpcFreq.QuadPart / 10);
+            if (reconInit && reconLastQpc > 0 && curNowQpc - reconLastQpc > reconGap) reconInit = false;
+            reconLastQpc = curNowQpc;
+
+            const double w = g_reconEmaWeight;
+            const double rawX = _mm_cvtsd_f64(vout);
+            const double rawY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
+            if (!reconInit) {
+                reconPrevX = rawX;
+                reconPrevY = rawY;
+                reconInit = true;
+            }
+            // x_t = (s_t - (1 - w) * s_{t-1}) / w  (reverse exponential moving average)
+            const double recX = (rawX - (1.0 - w) * reconPrevX) / w;
+            const double recY = (rawY - (1.0 - w) * reconPrevY) / w;
+            reconPrevX = rawX;
+            reconPrevY = rawY;
+            vout = _mm_set_pd(recY, recX);
+        }
+
         // Adaptive Kinematic Extrapolation & 1-Euro Filter:
         const bool isClipped = (localCfg.clip_area && isOutside);
         if (isClipped) [[unlikely]] {
@@ -1557,7 +1580,7 @@ void InputDispatchThread(std::stop_token stoken) {
 
         vout = _mm_min_pd(_mm_max_pd(vout, vZero), vMaxVal);
 
-        // Plugin Manager stage: Reconstructor (reverse EMA) + Temporal Resampler.
+        // Plugin Manager stage: Temporal Resampler on the output stream.
         // Single branch when disabled - zero overhead for the default path.
         if (cachedPluginsActive) [[unlikely]] {
             double plX = _mm_cvtsd_f64(vout);
@@ -1566,25 +1589,7 @@ void InputDispatchThread(std::stop_token stoken) {
             // Reset plugin state after a report gap (pen lift / re-enter),
             // otherwise the first sample of a new stroke warps the cursor.
             const uint64_t gapLimit = static_cast<uint64_t>(g_qpcFreq.QuadPart / 10);
-            if (reconInit && reconLastQpc > 0 && curNowQpc - reconLastQpc > gapLimit) reconInit = false;
             if (resInit && resLastQpc > 0 && curNowQpc - resLastQpc > gapLimit) resInit = false;
-            reconLastQpc = curNowQpc;
-
-            if (g_reconEnabled && g_reconEmaWeight < 0.999) {
-                const double w = g_reconEmaWeight;
-                if (!reconInit) {
-                    reconPrevX = plX;
-                    reconPrevY = plY;
-                    reconInit = true;
-                }
-                // x_t = (s_t - (1 - w) * s_{t-1}) / w  (reverse exponential moving average)
-                const double recX = (plX - (1.0 - w) * reconPrevX) / w;
-                const double recY = (plY - (1.0 - w) * reconPrevY) / w;
-                reconPrevX = plX;
-                reconPrevY = plY;
-                plX = recX;
-                plY = recY;
-            }
 
             if (g_resamplerEnabled) {
                 if (!resInit || resLastQpc == 0) {

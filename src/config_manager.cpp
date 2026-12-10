@@ -661,7 +661,7 @@ void LoadConfig() {
                     start = sc + 1;
                 }
             }
-            else if (key == "ui_opacity" || key == "opacity") { int op = std::atoi(valStr.c_str()); if (op >= 10 && op <= 100) g_uiOpacity = op; }
+            else if (key == "ui_opacity" || key == "opacity") { int op = std::atoi(valStr.c_str()); if (op >= 0 && op <= 100) g_uiOpacity = op; }
             else if (key == "bg_blur" || key == "blur") { int bl = std::atoi(valStr.c_str()); if (bl >= 0 && bl <= 20) g_bgBlur = bl; }
             else if (key == "ui_style" || key == "style" || key == "acrylic") {
                 if (ToLower(Trim(valStr)) == "acrylic") g_uiStyle = 1;

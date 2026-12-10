@@ -1203,65 +1203,25 @@ static void DrawPreview(HDC hdc) {
         : 55;
 
     if (g_antialiasing) {
-        // Soft Edges: 2x supersampling - fill and outline are drawn into an
-        // offscreen 2x buffer and downsampled, giving much smoother edge
-        // blending than per-primitive GDI+ antialiasing alone.
-        int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
-        for (int i = 0; i < 4; ++i) {
-            minX = (std::min)(minX, static_cast<int>(g_previewCorners[i].x));
-            minY = (std::min)(minY, static_cast<int>(g_previewCorners[i].y));
-            maxX = (std::max)(maxX, static_cast<int>(g_previewCorners[i].x));
-            maxY = (std::max)(maxY, static_cast<int>(g_previewCorners[i].y));
+        // Soft Edges: direct GDI+ antialiasing - same geometry and border
+        // thickness as the non-AA path, just smoothly blended edges.
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+        if (!g_uiOutline) {
+            Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
+            g.FillPolygon(&fillBrush, gfPts, 4);
         }
-        const int pad = 8;
-        minX -= pad; minY -= pad; maxX += pad; maxY += pad;
-        const int ssW = maxX - minX;
-        const int ssH = maxY - minY;
-        bool ssDone = false;
-        if (ssW > 0 && ssH > 0 && ssW * ssH < 4000000) {
-            Gdiplus::Bitmap ss(ssW * 2, ssH * 2, PixelFormat32bppARGB);
-            Gdiplus::Graphics* g2 = Gdiplus::Graphics::FromImage(&ss);
-            if (g2) {
-                g2->SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-                g2->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-                g2->ScaleTransform(2.0f, 2.0f);
-                g2->TranslateTransform(static_cast<float>(-minX), static_cast<float>(-minY));
-                if (!g_uiOutline) {
-                    Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
-                    g2->FillPolygon(&fillBrush, gfPts, 4);
-                }
-                Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), (g_uiOutline ? 1.35f : 1.6f) * 2.0f);
-                outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
-                g2->DrawPolygon(&outlinePen, gfPts, 4);
-                delete g2;
-                {
-                    Gdiplus::Graphics gOut(hdc);
-                    gOut.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-                    gOut.DrawImage(&ss, Gdiplus::Rect(minX, minY, ssW, ssH),
-                        0, 0, ssW * 2, ssH * 2, Gdiplus::UnitPixel);
-                }
-                ssDone = true;
-            }
-        }
-        if (!ssDone) {
-            Gdiplus::Graphics g(hdc);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-            if (!g_uiOutline) {
-                Gdiplus::SolidBrush fillBrush(Gdiplus::Color(areaFillAlpha, ar, ag, ab));
-                g.FillPolygon(&fillBrush, gfPts, 4);
-            }
-            Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
-            outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
-            g.DrawPolygon(&outlinePen, gfPts, 4);
-        }
+
+        Gdiplus::Pen outlinePen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
+        outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
+        g.DrawPolygon(&outlinePen, gfPts, 4);
 
         Gdiplus::Pen centerPen(Gdiplus::Color(outlineAlpha, ar, ag, ab), g_uiOutline ? 1.35f : 1.6f);
         centerPen.SetLineJoin(Gdiplus::LineJoinRound);
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
-        Gdiplus::Graphics g(hdc);
-        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
         g.DrawLine(&centerPen, cx - 6.0f, cy, cx + 6.0f, cy);
         g.DrawLine(&centerPen, cx, cy - 6.0f, cx, cy + 6.0f);
 
@@ -1995,7 +1955,7 @@ LRESULT CALLBACK DragValSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 switch (ctrlId) {
                 case 1020: {
                     int v = std::atoi(res.c_str());
-                    g_uiOpacity = (std::max)(10, (std::min)(100, v));
+                    g_uiOpacity = (std::max)(0, (std::min)(100, v));
                     UpdateOpacityDisplay();
                     TriggerBackingRedraw(g_hwnd);
                     SaveConfig();
@@ -3366,7 +3326,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
             }
         }
-        if (LOWORD(wParam) == 1019) g_uiOpacity = (std::max)(10, g_uiOpacity - 5);
+        if (LOWORD(wParam) == 1019) g_uiOpacity = (std::max)(0, g_uiOpacity - 5);
         if (LOWORD(wParam) == 1020) g_uiOpacity = 80;
         if (LOWORD(wParam) == 1021) g_uiOpacity = (std::min)(100, g_uiOpacity + 5);
         if (LOWORD(wParam) >= 1019 && LOWORD(wParam) <= 1021) {

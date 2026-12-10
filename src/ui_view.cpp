@@ -1325,7 +1325,7 @@ static void DrawPreview(HDC hdc) {
         // by the bezel gap, muted white (v0.1.0 look)
         Gdiplus::Graphics gB(hdc);
         gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 100, 100, 110), 1.0f);
+        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 85, 85, 95), 1.0f);
         const float inset = 6.0f;   // small inward offset from the act corners
         const float bracketL = 8.0f;
         const float bx2[2] = { act_left + inset, act_left + active_w - inset };
@@ -1344,10 +1344,10 @@ static void DrawPreview(HDC hdc) {
         // area size in mm, raised to the bracket level, same muted color
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(bx2[1]) - 160, static_cast<int>(by2[1]) - 20,
-                      static_cast<int>(bx2[1]) - 6, static_cast<int>(by2[1]) - 6 };
+        RECT mmRc = { static_cast<int>(bx2[1]) - 160, static_cast<int>(by2[1]) - 18,
+                      static_cast<int>(bx2[1]) - 4, static_cast<int>(by2[1]) - 4 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(100, 100, 110));
+        SetTextColor(hdc, RGB(85, 85, 95));
         SelectObject(hdc, g_hFontTiny);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }

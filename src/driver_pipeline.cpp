@@ -1013,16 +1013,15 @@ void InputDispatchThread(std::stop_token stoken) {
     bool reconInit = false;
     double reconPrevX = 0.0, reconPrevY = 0.0;
     bool resInit = false;
-    double resLastX = 0.0, resLastY = 0.0, resSmoothX = 0.0, resSmoothY = 0.0;
-    uint64_t resLastQpc = 0;
+    double resPrevSx = 0.0, resPrevSy = 0.0;   // trajectory point at t=0
+    double resCurSx = 0.0, resCurSy = 0.0;     // trajectory point at t=1 (latest report)
+    double resLatX = 0.0, resLatY = 0.0;       // hawku-style latency EMA state
+    double resRpsAvg = 0.0;                    // measured report rate, Hz
+    uint64_t resCurQpc = 0;
     uint64_t resLastLogQpc = 0;
-    uint64_t resLastEmitQpc = 0;
-    bool resEmitInit = false;
-    double resEmitX = 0.0, resEmitY = 0.0;
+    bool resRevInit = false;
+    double resRevPx = 0.0, resRevPy = 0.0;     // previous real position (Reverse EMA)
     uint64_t reconLastQpc = 0;
-    uint64_t resNextEmitQpc = 0;
-    double stageBaseX = 0.0, stageBaseY = 0.0, stageVx = 0.0, stageVy = 0.0;
-    uint64_t stageBaseQpc = 0;
     RuntimeTabletSpec localSpec = g_specStore.Load();
     uint32_t localSpecSeq = g_specStore.GetSequence();
     PrevPacketData prevPacket{};
@@ -1352,7 +1351,7 @@ void InputDispatchThread(std::stop_token stoken) {
             if (!cachedPluginsActive) {
                 reconInit = false;
                 resInit = false;
-                resLastQpc = 0;
+                resCurQpc = 0;
             }
         }
 
@@ -1586,91 +1585,74 @@ void InputDispatchThread(std::stop_token stoken) {
             double plX = _mm_cvtsd_f64(vout);
             double plY = _mm_cvtsd_f64(_mm_unpackhi_pd(vout, vout));
 
-            // Reset plugin state after a report gap (pen lift / re-enter),
-            // otherwise the first sample of a new stroke warps the cursor.
-            const uint64_t gapLimit = static_cast<uint64_t>(g_qpcFreq.QuadPart / 10);
-            if (resInit && resLastQpc > 0 && curNowQpc - resLastQpc > gapLimit) resInit = false;
-
             if (g_resamplerEnabled) {
-                if (!resInit || resLastQpc == 0) {
-                    resLastX = plX;
-                    resLastY = plY;
-                    resSmoothX = plX;
-                    resSmoothY = plY;
-                    resLastQpc = curNowQpc;
+                // Reverse EMA on the device stream (removes hardware smoothing),
+                // same formula as OTD: smoothed = bE + (real - bE) / reverseSmoothing
+                if (g_resamplerReverseEma < 0.999) {
+                    if (!resRevInit) {
+                        resRevPx = plX;
+                        resRevPy = plY;
+                        resRevInit = true;
+                    }
+                    plX = resRevPx + (plX - resRevPx) / g_resamplerReverseEma;
+                    plY = resRevPy + (plY - resRevPy) / g_resamplerReverseEma;
+                    resRevPx = plX;
+                    resRevPy = plY;
+                } else {
+                    resRevInit = false;
+                }
+
+                // Reset state after a report gap (pen lift / re-enter),
+                // otherwise the first sample of a new stroke warps the cursor.
+                const uint64_t gapLimit = static_cast<uint64_t>(g_qpcFreq.QuadPart / 10);
+                if (resInit && resCurQpc > 0 && curNowQpc - resCurQpc > gapLimit) resInit = false;
+
+                if (!resInit) {
+                    resPrevSx = resCurSx = resLatX = plX;
+                    resPrevSy = resCurSy = resLatY = plY;
+                    resCurQpc = curNowQpc;
+                    resRpsAvg = 0;
                     resInit = true;
-                } else if (curNowQpc > resLastQpc) {
-                    const double dtMs = static_cast<double>(curNowQpc - resLastQpc) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
-                    if (g_resamplerLogStats && g_debugMode) [[unlikely]] {
-                        if (resLastLogQpc == 0 || curNowQpc - resLastLogQpc >= static_cast<uint64_t>(g_qpcFreq.QuadPart)) {
-                            resLastLogQpc = curNowQpc;
-                            ous_log(LogLevel::INFO, "Resampler", "report interval %.2f ms (~%.0f Hz)", dtMs, 1000.0 / dtMs);
-                        }
+                } else if (curNowQpc > resCurQpc) {
+                    const double dtMs = static_cast<double>(curNowQpc - resCurQpc) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
+                    // measured report rate (hawku-style EMA, as in OTD)
+                    if (dtMs > 0) {
+                        const double inst = 1000.0 / dtMs;
+                        resRpsAvg += (inst - resRpsAvg) * (1.0 - std::exp(-2.0 * dtMs / 1000.0));
                     }
-                    const double vx = (plX - resLastX) / dtMs; // px per ms
-                    const double vy = (plY - resLastY) / dtMs;
-                    stageVx = vx;
-                    stageVy = vy;
-                    stageBaseX = plX;
-                    stageBaseY = plY;
-                    stageBaseQpc = curNowQpc;
-                    double projX = plX;
-                    double projY = plY;
-                    // Maximize Frequency: project forward by prediction ratio of
-                    // the report interval (equivalent of consuming the state
-                    // between tablet reports for higher-Hz displays).
-                    if (g_resamplerMaxFreq && g_resamplerPredRatio > 0.0) {
-                        projX += vx * g_resamplerPredRatio * dtMs;
-                        projY += vy * g_resamplerPredRatio * dtMs;
-                        if (g_resamplerFollowRadius > 0.0) {
-                            const double maxDx = g_resamplerFollowRadius * cachedUnitsPerMmX;
-                            const double maxDy = g_resamplerFollowRadius * cachedUnitsPerMmY;
-                            if (projX > plX + maxDx) projX = plX + maxDx;
-                            if (projX < plX - maxDx) projX = plX - maxDx;
-                            if (projY > plY + maxDy) projY = plY + maxDy;
-                            if (projY < plY - maxDy) projY = plY - maxDy;
-                        }
-                        // Frequency: throttle projected updates to the target rate.
-                        const int hz = static_cast<int>(g_resamplerFrequency);
-                        if (hz > 0) {
-                            const uint64_t emitIntv = static_cast<uint64_t>(g_qpcFreq.QuadPart / hz);
-                            if (!resEmitInit || curNowQpc - resLastEmitQpc >= emitIntv) {
-                                resEmitX = projX;
-                                resEmitY = projY;
-                                resLastEmitQpc = curNowQpc;
-                                resEmitInit = true;
-                            } else {
-                                projX = resEmitX;
-                                projY = resEmitY;
-                            }
-                        }
-                    } else {
-                        resEmitInit = false;
-                    }
-                    // Smoothing latency: hawku-style EMA time constant.
+                    // hawku-style latency EMA applied to the trajectory points
                     if (g_resamplerLatencyMs > 0.0) {
                         const double a = dtMs / (dtMs + g_resamplerLatencyMs);
-                        resSmoothX += a * (projX - resSmoothX);
-                        resSmoothY += a * (projY - resSmoothY);
-                        projX = resSmoothX;
-                        projY = resSmoothY;
+                        resLatX += a * (plX - resLatX);
+                        resLatY += a * (plY - resLatY);
+                    } else {
+                        resLatX = plX;
+                        resLatY = plY;
                     }
-                    if (g_resamplerLatencyMs <= 0.0) {
-                        resSmoothX = projX;
-                        resSmoothY = projY;
-                    }
-                    resLastX = plX;
-                    resLastY = plY;
-                    resLastQpc = curNowQpc;
-                    plX = projX;
-                    plY = projY;
-                    if (g_debugMode && resLastLogQpc == 0) resLastLogQpc = curNowQpc;
+                    resPrevSx = resCurSx;
+                    resPrevSy = resCurSy;
+                    resCurSx = resLatX;
+                    resCurSy = resLatY;
+                    resCurQpc = curNowQpc;
                 }
+
+                // Emission position: t is the elapsed time since the newest
+                // report in report intervals (1.0 right on the report);
+                // Maximize Frequency wires the report arrival to an immediate
+                // predicted update by shifting t forward by Prediction Ratio.
+                // OTD clamps t to 3.
+                double t = 1.0 + (resRpsAvg > 1.0
+                    ? static_cast<double>(curNowQpc - resCurQpc) * resRpsAvg / 1000.0
+                    : 0.0);
+                if (g_resamplerMaxFreq) t += g_resamplerPredRatio;
+                t = (t < 0.0) ? 0.0 : ((t > 3.0) ? 3.0 : t);
+                plX = resPrevSx + (resCurSx - resPrevSx) * t;
+                plY = resPrevSy + (resCurSy - resPrevSy) * t;
             }
 
             vout = _mm_set_pd(plY, plX);
-            // Plugin output (reverse EMA / prediction) must stay clamped too,
-            // otherwise a single spike warps the cursor off-screen.
+            // Plugin output must stay clamped too, otherwise a single spike
+            // warps the cursor off-screen.
             vout = _mm_min_pd(_mm_max_pd(vout, vZero), vMaxVal);
         }
 
@@ -1745,17 +1727,6 @@ void InputDispatchThread(std::stop_token stoken) {
         }
         lastPackedDxy = packedDxy;
 
-        // Frequency throttle: when the target rate is below the report rate,
-        // skip positional sends between emission ticks (button edges always send).
-        if (cachedPluginsActive && g_resamplerEnabled && g_resamplerMaxFreq) {
-            const int hz = static_cast<int>(g_resamplerFrequency < 1.0 ? 1.0 : g_resamplerFrequency);
-            const uint64_t emitIntv = static_cast<uint64_t>(g_qpcFreq.QuadPart / static_cast<uint64_t>(hz));
-            if (curNowQpc < resNextEmitQpc && !leftBtnEdge && !rightBtnEdge) {
-                continue;
-            }
-            resNextEmitQpc = curNowQpc + emitIntv;
-        }
-
         std::memcpy(&mouseInput.mi.dx, &packedDxy, sizeof(packedDxy));
 #ifndef MOUSEEVENTF_MOVE_NOCOALESCE
 #define MOUSEEVENTF_MOVE_NOCOALESCE 0x2000
@@ -1787,14 +1758,13 @@ void InputDispatchThread(std::stop_token stoken) {
             }
         }
 
-        // Temporal Resampler: emit predicted positions between reports up to
-        // the target Frequency, so the cursor updates above the tablet rate.
-        if (cachedPluginsActive && g_resamplerEnabled && g_resamplerMaxFreq &&
-            g_resamplerPredRatio > 0.0 && stageBaseQpc != 0) {
+        // Temporal Resampler timer: emit the interpolated trajectory position
+        // at the target Frequency between tablet reports (OTD-style UpdateState).
+        if (cachedPluginsActive && g_resamplerEnabled && resCurQpc != 0) {
             const int hz = static_cast<int>(g_resamplerFrequency < 1.0 ? 1.0 : g_resamplerFrequency);
             uint64_t emitIntv = static_cast<uint64_t>(g_qpcFreq.QuadPart / static_cast<uint64_t>(hz));
             if (emitIntv == 0) emitIntv = 1;
-            uint64_t tick = curNowQpc + emitIntv;
+            uint64_t tick = resCurQpc + emitIntv;
             const double maxDx = g_resamplerFollowRadius * cachedUnitsPerMmX;
             const double maxDy = g_resamplerFollowRadius * cachedUnitsPerMmY;
             for (int k = 0; k < 64; ++k) {
@@ -1804,14 +1774,20 @@ void InputDispatchThread(std::stop_token stoken) {
                     if (static_cast<uint64_t>(q.QuadPart) >= tick) break;
                     _mm_pause();
                 }
-                const double elapsedMs = static_cast<double>(tick - stageBaseQpc) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
-                double ex = stageBaseX + stageVx * elapsedMs * g_resamplerPredRatio;
-                double ey = stageBaseY + stageVy * elapsedMs * g_resamplerPredRatio;
+                // t = elapsed time since the newest report, in report intervals;
+                // 1.0 right on the report, > 1 extrapolates between reports.
+                double t = 1.0 + (resRpsAvg > 1.0
+                    ? static_cast<double>(tick - resCurQpc) * resRpsAvg / 1000.0
+                    : 0.0);
+                if (g_resamplerMaxFreq) t += g_resamplerPredRatio;
+                t = (t < 0.0) ? 0.0 : ((t > 3.0) ? 3.0 : t);
+                double ex = resPrevSx + (resCurSx - resPrevSx) * t;
+                double ey = resPrevSy + (resCurSy - resPrevSy) * t;
                 if (g_resamplerFollowRadius > 0.0) {
-                    if (ex > stageBaseX + maxDx) ex = stageBaseX + maxDx;
-                    if (ex < stageBaseX - maxDx) ex = stageBaseX - maxDx;
-                    if (ey > stageBaseY + maxDy) ey = stageBaseY + maxDy;
-                    if (ey < stageBaseY - maxDy) ey = stageBaseY - maxDy;
+                    if (ex > resCurSx + maxDx) ex = resCurSx + maxDx;
+                    if (ex < resCurSx - maxDx) ex = resCurSx - maxDx;
+                    if (ey > resCurSy + maxDy) ey = resCurSy + maxDy;
+                    if (ey < resCurSy - maxDy) ey = resCurSy - maxDy;
                 }
                 __m128d voutE = _mm_set_pd(ey, ex);
                 voutE = _mm_min_pd(_mm_max_pd(voutE, vZero), vMaxVal);

@@ -31,7 +31,7 @@ osu!Point bypasses the Windows input pipeline: it parses raw HID reports directl
 
 1. Close conflicting tablet drivers (XP-Pen, Wacom Center, OpenTabletDriver) or hide the device via HidHide.
 2. In osu! settings: **Raw Input OFF**, `Sensitivity 1.0x`.
-3. Run the exe. `config.ini` and `tablets\` are created next to it and hot-reload automatically.
+3. Run the exe. `config.ini` is created next to it and hot-reloads automatically.
 4. Optional: enable **Start Win** (Settings → Look) for autostart with Windows.
 
 ## Plugin Manager
@@ -42,7 +42,7 @@ Settings → Tune → **Plugin Manager** configures the input pipeline per plugi
 - **Anti-Noise** — One-Euro style jitter smoothing.
 - **Motion Filter** — speed-adaptive smoothing.
 - **Reconstructor** — reverses hardware EMA smoothing (for tablets with firmware smoothing).
-- **Temporal Resampler** — resamples cursor updates to a target frequency (up to 1000 Hz).
+- **Temporal Resampler** — resamples cursor updates to a target Frequency (default 1000 Hz, any value).
 
 The **Bypass** toggle ignores all plugins at once without touching their settings.
 
@@ -87,6 +87,21 @@ build.bat 2  # AVX   -> osuPoint-avx.exe
 build.bat 3  # AVX2  -> osuPoint.exe
 build.bat 4  # Dev   -> osuPoint-dev.exe (+ --selftest)
 build.bat 5  # All targets
+```
+
+## Manual compilation
+
+From an x64 Native Tools Command Prompt for Visual Studio:
+
+```cmd
+set CFLAGS=/nologo /O2 /Ot /Oi /Ob3 /GL /Gy /Gw /Oy /cgthreads1 /Brepro /Zc:inline /Zc:threadSafeInit- /Zc:tlsGuards- /Zc:nrvo /jumptablerdata /presetPadding- /favor:blend /guard:cf- /volatile:iso /std:c++20 /fp:fast /fp:except- /Gv /GA /Qfast_transcendentals /Qspectre- /sdl- /DNDEBUG /D_HAS_EXCEPTIONS=0 /D_DISABLE_VECTOR_ANNOTATION /D_ITERATOR_DEBUG_LEVEL=0 /GS- /GR- /EHs- /EHc- /EHa- /MT /utf-8 /W4 /WX /I . /I src
+set LFLAGS=/link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /GUARD:NO /CETCOMPAT:NO /DYNAMICBASE:NO /HIGHENTROPYVA:NO /INCREMENTAL:NO /FILEALIGN:4096 /STACK:0x100000,0x100000 /HEAP:0x100000,0x100000 gdiplus.lib comdlg32.lib /DEBUG:NONE /RELEASE
+set SRCS=src\osuPoint.cpp src\cli.cpp src\log.cpp src\platform.cpp src\tablet_decoder.cpp src\driver_pipeline.cpp src\config_manager.cpp src\ui_view.cpp src\osuPoint.res
+
+cl.exe %CFLAGS% /arch:AVX2 /Fe:osuPoint.exe %SRCS% %LFLAGS%          # AVX2 -> osuPoint.exe
+cl.exe %CFLAGS% /arch:AVX  /Fe:osuPoint-avx.exe %SRCS% %LFLAGS%      # AVX  -> osuPoint-avx.exe
+cl.exe %CFLAGS% /Fe:osuPoint-sse.exe %SRCS% %LFLAGS%                  # SSE2 -> osuPoint-sse.exe
+cl.exe %CFLAGS% /arch:AVX /DENABLE_SELFTEST=1 /Fe:osuPoint-dev.exe %SRCS% src\selftest.cpp %LFLAGS%
 ```
 
 ## License

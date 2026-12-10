@@ -1227,12 +1227,18 @@ static void DrawPreview(HDC hdc) {
         outlinePen.SetLineJoin(Gdiplus::LineJoinRound);
         g.DrawPolygon(&outlinePen, gfPts, 4);
 
-        Gdiplus::Pen centerPen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
-        centerPen.SetLineJoin(Gdiplus::LineJoinRound);
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
-        g.DrawLine(&centerPen, cx - 6.0f, cy, cx + 6.0f, cy);
-        g.DrawLine(&centerPen, cx, cy - 6.0f, cx, cy + 6.0f);
+        if (isClassic) {
+            // v0.1.0: small white dot at the center (no cross)
+            Gdiplus::SolidBrush centerDot(Gdiplus::Color(255, 255, 255, 255));
+            g.FillEllipse(&centerDot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+        } else {
+            Gdiplus::Pen centerPen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
+            centerPen.SetLineJoin(Gdiplus::LineJoinRound);
+            g.DrawLine(&centerPen, cx - 6.0f, cy, cx + 6.0f, cy);
+            g.DrawLine(&centerPen, cx, cy - 6.0f, cx, cy + 6.0f);
+        }
 
         if (!g_lockDrag) {
             float hr = static_cast<float>((std::max)(3, static_cast<int>(std::round(3.5 * g_uiScale))));
@@ -1248,6 +1254,32 @@ static void DrawPreview(HDC hdc) {
                 g.FillEllipse(&dotBrush, px - hr, py - hr, hr * 2.0f, hr * 2.0f);
                 g.DrawEllipse(&dotPen, px - hr, py - hr, hr * 2.0f, hr * 2.0f);
             }
+        }
+
+        if (isClassic) {
+            // small diagonal arrows at the corners, pointing outward
+            Gdiplus::Pen arrowPen(Gdiplus::Color(255, 255, 255, 255), 1.5f);
+            const float dirs[4][2] = { {-1.0f,-1.0f}, {1.0f,-1.0f}, {1.0f,1.0f}, {-1.0f,1.0f} };
+            for (int i = 0; i < 4; ++i) {
+                const float px = gfPts[i].X;
+                const float py = gfPts[i].Y;
+                g.DrawLine(&arrowPen, px, py, px + dirs[i][0] * 7.0f, py + dirs[i][1] * 7.0f);
+            }
+            // area size in mm, right below the shape
+            char mmBuf[64];
+            snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
+            float bMinX = gfPts[0].X, bMaxX = gfPts[0].X, bMaxY = gfPts[0].Y;
+            for (int i = 1; i < 4; ++i) {
+                bMinX = (std::min)(bMinX, gfPts[i].X);
+                bMaxX = (std::max)(bMaxX, gfPts[i].X);
+                bMaxY = (std::max)(bMaxY, gfPts[i].Y);
+            }
+            RECT mmRc = { static_cast<int>(bMinX), static_cast<int>(bMaxY) + 6,
+                          static_cast<int>(bMaxX), static_cast<int>(bMaxY) + 24 };
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(255, 255, 255));
+            SelectObject(hdc, g_hFontSmall);
+            DrawTextA(hdc, mmBuf, -1, &mmRc, DT_CENTER | DT_SINGLELINE);
         }
     }
     else {
@@ -1270,10 +1302,18 @@ static void DrawPreview(HDC hdc) {
         }
 
         SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
-        MoveToEx(hdc, g_previewCenter.x - 5, g_previewCenter.y, NULL);
-        LineTo(hdc, g_previewCenter.x + 6, g_previewCenter.y);
-        MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y - 5, NULL);
-        LineTo(hdc, g_previewCenter.x, g_previewCenter.y + 6);
+        if (isClassic) {
+            // v0.1.0: small white dot at the center (no cross)
+            HGDIOBJ oldDotBrush = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+            Ellipse(hdc, g_previewCenter.x - 3, g_previewCenter.y - 3,
+                g_previewCenter.x + 3, g_previewCenter.y + 3);
+            SelectObject(hdc, oldDotBrush);
+        } else {
+            MoveToEx(hdc, g_previewCenter.x - 5, g_previewCenter.y, NULL);
+            LineTo(hdc, g_previewCenter.x + 6, g_previewCenter.y);
+            MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y - 5, NULL);
+            LineTo(hdc, g_previewCenter.x, g_previewCenter.y + 6);
+        }
 
         SelectObject(hdc, oldBrush);
         SelectObject(hdc, oldPen);

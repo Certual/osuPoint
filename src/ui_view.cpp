@@ -1311,10 +1311,10 @@ static void DrawPreview(HDC hdc) {
         Gdiplus::Graphics gB(hdc);
         gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
         Gdiplus::Pen bracketPen(Gdiplus::Color(255, 210, 210, 220), 2.0f);
-        const float gap = static_cast<float>(scaled_bezel);
-        const float bracketL = gap + 8.0f;
-        const float bx2[2] = { body_x - gap, body_x + body_w + gap };
-        const float by2[2] = { body_y - gap, body_y + body_h + gap };
+        const float inset = 6.0f;   // small inward offset from the act corners
+        const float bracketL = 10.0f;
+        const float bx2[2] = { act_left + inset, act_left + active_w - inset };
+        const float by2[2] = { act_top + inset, act_top + active_h - inset };
         const float dxs[2] = { 1.0f, -1.0f };
         const float dys[2] = { 1.0f, -1.0f };
         for (int ix = 0; ix < 2; ++ix) {
@@ -1329,10 +1329,10 @@ static void DrawPreview(HDC hdc) {
         // area size in mm, slightly offset from the bottom-right bracket
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(body_x + body_w + gap) - 170,
-                      static_cast<int>(body_y + body_h + gap) + 4,
-                      static_cast<int>(body_x + body_w + gap),
-                      static_cast<int>(body_y + body_h + gap) + 22 };
+        const float brX = bx2[1] + dxs[1] * bracketL;
+        const float brY = by2[1] + dys[1] * bracketL;
+        RECT mmRc = { static_cast<int>(brX) - 170, static_cast<int>(brY) + 4,
+                      static_cast<int>(brX), static_cast<int>(brY) + 22 };
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(210, 210, 220));
         SelectObject(hdc, g_hFontSmall);

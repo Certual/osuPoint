@@ -2175,15 +2175,14 @@ void UpdateAppFonts(int dpi) {
             DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
     }
 
-    // Classic theme font: same metrics as the regular UI font so text is
-    // centered identically in all bases (was 15px semibold, non-DPI-scaled).
-    g_hFontClassic = CreateFontA(hMain, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    // v0.1.0 font: retro square monospace, 15px fixed - used by the Classic theme
+    g_hFontClassic = CreateFontA(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, "Segoe UI Variable Text");
+        FIXED_PITCH | FF_MODERN, "Consolas");
     if (!g_hFontClassic) {
-        g_hFontClassic = CreateFontA(hMain, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        g_hFontClassic = CreateFontA(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+            FIXED_PITCH | FF_MODERN, "Courier New");
     }
     if (!g_hFontClassic) {
         g_hFontClassic = g_hFont;
@@ -3851,7 +3850,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             RECT boxRc = { 0, boxY, boxSize, boxY + boxSize };
 
             const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
-            HBRUSH boxBg = CreateSolidBrush(isChecked ? g_colorAccent : COLOR_EDIT_BG);
+            HBRUSH boxBg = CreateSolidBrush((isChecked && !isClassicChk) ? g_colorAccent : COLOR_EDIT_BG);
             HPEN boxPen = CreatePen(PS_SOLID, 1, (!isClassicChk && isChecked) ? g_colorAccent : COLOR_BORDER);
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
@@ -3862,19 +3861,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (isChecked) {
-                HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-                HGDIOBJ oldWhitePen = SelectObject(pDIS->hDC, whitePen);
-                int bx = boxRc.left;
-                int by = boxRc.top;
-                int bs = boxSize;
-                POINT chkPts[3] = {
-                    { bx + static_cast<int>(bs * 0.22), by + static_cast<int>(bs * 0.50) },
-                    { bx + static_cast<int>(bs * 0.44), by + static_cast<int>(bs * 0.72) },
-                    { bx + static_cast<int>(bs * 0.78), by + static_cast<int>(bs * 0.28) }
-                };
-                Polyline(pDIS->hDC, chkPts, 3);
-                SelectObject(pDIS->hDC, oldWhitePen);
-                DeleteObject(whitePen);
+                if (isClassicChk) {
+                    // retro style: inner filled square inset from the edges
+                    int inset = (std::max)(3, boxSize / 4);
+                    RECT inner = { boxRc.left + inset, boxRc.top + inset,
+                                   boxRc.right - inset, boxRc.bottom - inset };
+                    HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);
+                    FillRect(pDIS->hDC, &inner, innerBrush);
+                    DeleteObject(innerBrush);
+                } else {
+                    HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+                    HGDIOBJ oldWhitePen = SelectObject(pDIS->hDC, whitePen);
+                    int bx = boxRc.left;
+                    int by = boxRc.top;
+                    int bs = boxSize;
+                    POINT chkPts[3] = {
+                        { bx + static_cast<int>(bs * 0.22), by + static_cast<int>(bs * 0.50) },
+                        { bx + static_cast<int>(bs * 0.44), by + static_cast<int>(bs * 0.72) },
+                        { bx + static_cast<int>(bs * 0.78), by + static_cast<int>(bs * 0.28) }
+                    };
+                    Polyline(pDIS->hDC, chkPts, 3);
+                    SelectObject(pDIS->hDC, oldWhitePen);
+                    DeleteObject(whitePen);
+                }
             }
 
             SelectObject(pDIS->hDC, ob);

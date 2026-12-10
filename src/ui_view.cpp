@@ -3736,7 +3736,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
 
-            RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
+            if (_stricmp(g_themeBase.c_str(), "classic") == 0) {
+                Rectangle(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
+            } else {
+                RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
+            }
 
             if (isChecked) {
                 HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));

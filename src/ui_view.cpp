@@ -2175,14 +2175,15 @@ void UpdateAppFonts(int dpi) {
             DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
     }
 
-    // v0.1.0 font: retro square monospace, 15px fixed - used by the Classic theme
-    g_hFontClassic = CreateFontA(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    // Classic theme font: same metrics as the regular UI font so text is
+    // centered identically in all bases.
+    g_hFontClassic = CreateFontA(hMain, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        FIXED_PITCH | FF_MODERN, "Consolas");
+        DEFAULT_PITCH | FF_DONTCARE, "Segoe UI Variable Text");
     if (!g_hFontClassic) {
-        g_hFontClassic = CreateFontA(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        g_hFontClassic = CreateFontA(hMain, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            FIXED_PITCH | FF_MODERN, "Courier New");
+            DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
     }
     if (!g_hFontClassic) {
         g_hFontClassic = g_hFont;
@@ -2233,9 +2234,7 @@ void UpdateAppFonts(int dpi) {
                              c == btnExtraVal || c == btnAntiNoiseVal || c == btnMotionFilterVal ||
                              c == btnSpinVal || c == btnRatioPrecVal || c == btnOpacityVal || c == btnBlurVal ||
                              c == btnOutlineOpacity || c == btnAreaOpacity);
-            bool classic = (_stricmp(g_themeBase.c_str(), "classic") == 0);
-            HFONT f = classic ? g_hFontClassic : (useSmall ? g_hFontSmall : g_hFont);
-            SendMessage(c, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
+            SendMessage(c, WM_SETFONT, reinterpret_cast<WPARAM>(useSmall ? g_hFontSmall : g_hFont), TRUE);
         }
     }
 }
@@ -3041,11 +3040,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_TIMER && wParam == 1) {
         CheckConfigFileReload();
-        static std::string s_lastFontBase;
-        if (_stricmp(s_lastFontBase.c_str(), g_themeBase.c_str()) != 0) {
-            s_lastFontBase = g_themeBase;
-            UpdateAppFonts(static_cast<int>(std::round(96.0 * g_uiScale)));
-        }
         CheckPointJitIpcUpdates();
         UpdateStatusText();
         return 0;
@@ -3302,7 +3296,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (sel >= 0) {
                 g_themeBase = (sel == 2 ? "Light" : (sel == 1 ? "Dark" : (sel == 3 ? "Classic" : "System")));
                 UpdateSystemAccentPalette();
-                UpdateAppFonts(static_cast<int>(std::round(96.0 * g_uiScale)));
                 SaveConfig();
                 TriggerBackingRedraw(hwnd);
             }
@@ -3871,7 +3864,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (isChecked) {
                 if (isClassicChk) {
                     // retro style: inner filled square inset from the edges
-                    int inset = (std::max)(3, boxSize / 4);
+                    int inset = (std::max)(3, boxSize / 4) + 1;
                     RECT inner = { boxRc.left + inset, boxRc.top + inset,
                                    boxRc.right - inset, boxRc.bottom - inset };
                     HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);

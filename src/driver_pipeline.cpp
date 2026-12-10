@@ -1013,9 +1013,10 @@ void InputDispatchThread(std::stop_token stoken) {
     bool reconInit = false;
     double reconPrevX = 0.0, reconPrevY = 0.0;
     bool resInit = false;
+    double resPrev2Sx = 0.0, resPrev2Sy = 0.0; // trajectory point at t=-1
     double resPrevSx = 0.0, resPrevSy = 0.0;   // trajectory point at t=0
     double resCurSx = 0.0, resCurSy = 0.0;     // trajectory point at t=1 (latest report)
-    double resLatX = 0.0, resLatY = 0.0;       // hawku-style latency EMA state
+    double resEmitSx = 0.0, resEmitSy = 0.0;   // hawku latency EMA state on the emitted stream
     double resRpsAvg = 0.0;                    // measured report rate, Hz
     uint64_t resCurQpc = 0;
     uint64_t resLastLogQpc = 0;
@@ -1608,8 +1609,10 @@ void InputDispatchThread(std::stop_token stoken) {
                 if (resInit && resCurQpc > 0 && curNowQpc - resCurQpc > gapLimit) resInit = false;
 
                 if (!resInit) {
-                    resPrevSx = resCurSx = resLatX = plX;
-                    resPrevSy = resCurSy = resLatY = plY;
+                    resPrev2Sx = resPrevSx = resCurSx = plX;
+                    resPrev2Sy = resPrevSy = resCurSy = plY;
+                    resEmitSx = plX;
+                    resEmitSy = plY;
                     resCurQpc = curNowQpc;
                     resRpsAvg = 0;
                     resInit = true;
@@ -1620,19 +1623,12 @@ void InputDispatchThread(std::stop_token stoken) {
                         const double inst = 1000.0 / dtMs;
                         resRpsAvg += (inst - resRpsAvg) * (1.0 - std::exp(-2.0 * dtMs / 1000.0));
                     }
-                    // hawku-style latency EMA applied to the trajectory points
-                    if (g_resamplerLatencyMs > 0.0) {
-                        const double a = dtMs / (dtMs + g_resamplerLatencyMs);
-                        resLatX += a * (plX - resLatX);
-                        resLatY += a * (plY - resLatY);
-                    } else {
-                        resLatX = plX;
-                        resLatY = plY;
-                    }
+                    resPrev2Sx = resPrevSx;
+                    resPrev2Sy = resPrevSy;
                     resPrevSx = resCurSx;
                     resPrevSy = resCurSy;
-                    resCurSx = resLatX;
-                    resCurSy = resLatY;
+                    resCurSx = plX;
+                    resCurSy = plY;
                     resCurQpc = curNowQpc;
                 }
 
@@ -1772,16 +1768,24 @@ void InputDispatchThread(std::stop_token stoken) {
                     if (static_cast<uint64_t>(q.QuadPart) >= tick) break;
                     _mm_pause();
                 }
-                // t = elapsed time since the newest report, in report intervals;
-                // 1.0 right on the report, > 1 extrapolates between reports.
-                // Prediction Ratio shifts t forward (hawku-style: 1.0 == no
-                // added latency). OTD clamps t to 3.
+                // Quadratic trajectory through the last three points
+                // (t=-1 -> prev2, t=0 -> prev, t=1 -> cur), evaluated at
+                // t = 1 + elapsed*rps + predRatio. The quadratic averages the
+                // velocity over two intervals, damping report jitter.
                 double t = 1.0 + (resRpsAvg > 1.0
                     ? static_cast<double>(tick - resCurQpc) * resRpsAvg / 1000.0
                     : 0.0) + g_resamplerPredRatio;
                 t = (t < 0.0) ? 0.0 : ((t > 3.0) ? 3.0 : t);
-                double ex = resPrevSx + (resCurSx - resPrevSx) * t;
-                double ey = resPrevSy + (resCurSy - resPrevSy) * t;
+                double ex = 0.5 * t * (t - 1) * resPrev2Sx - (t * t - 1) * resPrevSx + 0.5 * (t + 1) * t * resCurSx;
+                double ey = 0.5 * t * (t - 1) * resPrev2Sy - (t * t - 1) * resPrevSy + 0.5 * (t + 1) * t * resCurSy;
+                // hawku latency EMA on the emitted stream (damps quantization noise)
+                if (g_resamplerLatencyMs > 0.0) {
+                    const double a = 1.0 - std::exp(-(1000.0 / hz) / g_resamplerLatencyMs);
+                    resEmitSx += a * (ex - resEmitSx);
+                    resEmitSy += a * (ey - resEmitSy);
+                    ex = resEmitSx;
+                    ey = resEmitSy;
+                }
                 if (g_resamplerFollowRadius > 0.0) {
                     if (ex > resCurSx + maxDx) ex = resCurSx + maxDx;
                     if (ex < resCurSx - maxDx) ex = resCurSx - maxDx;

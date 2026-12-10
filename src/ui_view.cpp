@@ -3879,6 +3879,8 @@ static void PluginSetEnabled(int idx, bool on) {
         case 3: g_reconEnabled = on; break;
         case 4: g_resamplerEnabled = on; break;
     }
+    // Persist and let the file-reload path feed the pipeline (cfgStore).
+    SaveConfig();
 }
 
 static void PluginGetParam(int idx, int row, char* buf, size_t cap) {
@@ -3925,6 +3927,8 @@ static void PluginStep(int idx, int row, bool increment) {
             else g_resamplerFrequency = ClampD(g_resamplerFrequency + dir * 50.0, 1.0, 1000000.0);
             break;
     }
+    // Persist and let the file-reload path feed the pipeline (cfgStore).
+    SaveConfig();
 }
 
 static void PluginShowSettings() {

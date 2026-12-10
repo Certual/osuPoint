@@ -26,6 +26,7 @@ HWND chkClipArea = NULL;
 HWND chkPenClick = NULL;
 HWND chkAntiAlias = NULL;
 HWND chkDebugMode = NULL;
+HWND chkStartWin = NULL;
 HWND chkOutline = NULL;
 HWND btnOutlineOpacity = NULL;
 HWND btnAreaOpacity = NULL;
@@ -2021,6 +2022,7 @@ void UpdateAppFonts(int dpi) {
         btnSetBg, btnClearBg,
         chkCopyBgImage, chkDeleteOldBg,
         chkDebugMode,
+        chkStartWin,
         lblPalette, hCboPalette,
         lblBaseTheme, hCboBaseTheme,
         btnPickPalette, btnSavePalette, btnDelPalette,
@@ -2080,7 +2082,8 @@ void SwitchTab(int tabIndex) {
         chkOutline, btnOutlineOpacity,
         btnSetBg, btnClearBg,
         chkCopyBgImage, chkDeleteOldBg,
-        chkDebugMode
+        chkDebugMode,
+        chkStartWin
     };
 
     HWND themeControls[] = {
@@ -2251,6 +2254,7 @@ void RelayoutUI(HWND hwnd) {
         { chkCopyBgImage,    18, 216, 136, 22 },
         { chkDeleteOldBg,   162, 216, 136, 22 },
         { chkDebugMode,      18, 242, 136, 22 },
+        { chkStartWin,      162, 242, 136, 22 },
 
         // [57..63] Theme SubTab Controls
         { lblPalette,        18,  82,  56, 20 },
@@ -3172,6 +3176,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             InvalidateRect(hwnd, NULL, FALSE);
             SaveConfig();
         }
+        if (LOWORD(wParam) == 1073) {
+            SetStartWithWindows(!g_startWithWindows);
+            if (chkStartWin) InvalidateRect(chkStartWin, NULL, FALSE);
+            InvalidateRect(hwnd, NULL, FALSE);
+            SaveConfig();
+        }
         if (LOWORD(wParam) == 1025) {
             g_extrapolation = !g_extrapolation;
             if (chkExtrapolate) InvalidateRect(chkExtrapolate, NULL, FALSE);
@@ -3582,7 +3592,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         // Owner-drawn checkboxes
-        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064) {
+        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064 || pDIS->CtlID == 1073) {
             bool isChecked = false;
             const char* label = "";
             switch (pDIS->CtlID) {
@@ -3599,6 +3609,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1057: isChecked = g_transformConfig.unlock_limits; label = "Unlock Limits"; break;
                 case 1058: isChecked = (g_uiOutlineOpacity != 0); label = "Outline Opacity"; break;
                 case 1064: isChecked = (g_uiAreaOpacity != 0); label = "Area Opacity"; break;
+                case 1073: isChecked = g_startWithWindows; label = "Start Win"; break;
                 default: break;
             }
 
@@ -3936,6 +3947,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     chkCopyBgImage = CreateWindowA("BUTTON", "Copy to App", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1032), NULL, NULL);
     chkDeleteOldBg = CreateWindowA("BUTTON", "Delete Old", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1033), NULL, NULL);
     chkDebugMode = CreateWindowA("BUTTON", "Debug Mode", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1007), NULL, NULL);
+    chkStartWin = CreateWindowA("BUTTON", "Start Win", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1073), NULL, NULL);
 
     // Theme subtab controls
     lblPalette = CreateWindowA("STATIC", "Theme:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
@@ -3976,6 +3988,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
         btnSetBg, btnClearBg,
         chkCopyBgImage, chkDeleteOldBg,
         chkDebugMode,
+        chkStartWin,
         btnPickPalette, btnSavePalette, btnDelPalette,
         btnHelp, chkUnlockLimits
     };

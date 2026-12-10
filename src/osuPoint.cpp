@@ -185,6 +185,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     DetectAndInitTablet(false);
     LoadConfig();
 
+    if (cli.minimized) {
+        nCmdShow = SW_SHOWMINIMIZED;
+    }
+
     if (!InitUI(hInst, nCmdShow)) {
         return 1;
     }

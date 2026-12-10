@@ -62,6 +62,7 @@ extern std::string g_themeBase;
 extern std::string g_bgImagePath;
 extern bool g_copyBgImage;
 extern bool g_deleteOldBgImage;
+extern bool g_startWithWindows;
 extern std::vector<std::string> g_copiedBgImages;
 extern int g_uiOpacity;
 extern int g_bgBlur;
@@ -98,6 +99,7 @@ void SetDefaults() noexcept;
 void SaveConfig();
 void LoadConfig();
 void CheckConfigFileReload();
+void SetStartWithWindows(bool enable);
 
 void SavePreset(const std::string& name);
 void DeletePreset(const std::string& name);

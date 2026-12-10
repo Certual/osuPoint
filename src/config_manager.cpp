@@ -4,6 +4,8 @@
 #include "platform.h"
 #include "ui_view.h"
 
+#pragma comment(lib, "advapi32.lib")
+
 std::vector<DisplayMonitor> g_monitors;
 int g_target_monitor_idx = 0;
 int g_disp_w = 0;
@@ -22,6 +24,7 @@ bool g_lockDrag = false;
 std::vector<AreaPreset> g_presets;
 std::string g_activePresetName = "Default";
 bool g_antialiasing = true;
+bool g_startWithWindows = false;
 bool g_uiOutline = true;
 bool g_extrapolation = false;
 double g_extrapolationTau = 2.5;
@@ -360,6 +363,7 @@ void SaveConfig() {
     f << "bg_image=" << g_bgImagePath << "\n";
     f << "copy_bg_image=" << (g_copyBgImage ? 1 : 0) << "\n";
     f << "delete_old_bg_image=" << (g_deleteOldBgImage ? 1 : 0) << "\n";
+    f << "start_with_windows=" << (g_startWithWindows ? 1 : 0) << "\n";
     if (!g_copiedBgImages.empty()) {
         f << "copied_bg_images=";
         for (size_t i = 0; i < g_copiedBgImages.size(); ++i) {
@@ -553,6 +557,7 @@ void LoadConfig() {
             else if (key == "tip_pressure_threshold" || key == "pressure_threshold" || key == "pressure_min") { g_spec.tip_pressure_threshold = static_cast<uint16_t>(std::atoi(valStr.c_str())); }
             else if (key == "antialiasing" || key == "aa") { g_antialiasing = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "ui_outline" || key == "outline") { g_uiOutline = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "start_with_windows" || key == "autostart") { g_startWithWindows = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "unlock_limits") { g_unlockLimits = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "extrapolation_mm" || key == "extrapolate_mm") {
                 g_extrapolationMm = val;
@@ -876,5 +881,25 @@ void DeleteCustomPalette(const std::string& name) {
         }
         SaveConfig();
     }
+}
+
+void SetStartWithWindows(bool enable) {
+    g_startWithWindows = enable;
+    HKEY hKey = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                      KEY_SET_VALUE, &hKey) != ERROR_SUCCESS) {
+        return;
+    }
+    if (enable) {
+        char exePath[MAX_PATH] = {};
+        GetModuleFileNameA(NULL, exePath, MAX_PATH);
+        std::string cmd = "\"" + std::string(exePath) + "\" --minimized";
+        RegSetValueExA(hKey, "osuPoint", 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(cmd.c_str()),
+                       static_cast<DWORD>(cmd.size() + 1));
+    } else {
+        RegDeleteValueA(hKey, "osuPoint");
+    }
+    RegCloseKey(hKey);
 }
 

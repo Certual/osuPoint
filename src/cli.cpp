@@ -38,7 +38,8 @@ void PrintHelp() {
 #if defined(ENABLE_SELFTEST) && ENABLE_SELFTEST
            "  --selftest       Run self tests\n"
 #endif
-           "  --probe          Dump HID descriptor caps and 50 raw packets\n");
+           "  --probe          Dump HID descriptor caps and 50 raw packets\n"
+           "  --minimized      Start with the UI window minimized\n");
 }
 
 CliOptions ParseCommandLineArgs(const char* cmdLine) {
@@ -94,6 +95,10 @@ CliOptions ParseCommandLineArgs(const char* cmdLine) {
         opts.list_devices = true;
         opts.should_exit = true;
         opts.exit_code = 0;
+    }
+
+    if (cmd.find("--minimized") != std::string_view::npos) {
+        opts.minimized = true;
     }
 
     return opts;

@@ -2,6 +2,7 @@
 #include "config_manager.h"
 #include "platform.h"
 #include "ui_view.h"
+#include "log.h"
 #include <fstream>
 
 #pragma code_seg(".text$hot")
@@ -1581,6 +1582,12 @@ void InputDispatchThread(std::stop_token stoken) {
                     resInit = true;
                 } else if (curNowQpc > resLastQpc) {
                     const double dtMs = static_cast<double>(curNowQpc - resLastQpc) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
+                    if (g_resamplerLogStats && g_debugMode) [[unlikely]] {
+                        if (resLastLogQpc == 0 || curNowQpc - resLastLogQpc >= static_cast<uint64_t>(g_qpcFreq.QuadPart)) {
+                            resLastLogQpc = curNowQpc;
+                            ous_log(LogLevel::INFO, "Resampler", "report interval %.2f ms (~%.0f Hz)", dtMs, 1000.0 / dtMs);
+                        }
+                    }
                     const double vx = (plX - resLastX) / dtMs; // px per ms
                     const double vy = (plY - resLastY) / dtMs;
                     double projX = plX;

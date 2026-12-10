@@ -31,6 +31,7 @@ HWND btnPluginManager = NULL;
 HWND chkPluginsBypass = NULL;
 
 static void ShowPluginManager(HWND parent);
+static void UpdatePluginManagerTheme();
 HWND chkOutline = NULL;
 HWND btnOutlineOpacity = NULL;
 HWND btnAreaOpacity = NULL;
@@ -312,6 +313,7 @@ static void TriggerBackingRedraw(HWND hwnd) {
     SaveConfig();
     RenderBackingBuffer(hwnd);
     RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_UPDATENOW);
+    UpdatePluginManagerTheme();
 }
 
 void UpdateValues() {
@@ -3771,15 +3773,26 @@ static HWND g_plList = NULL;
 static HWND g_plDesc = NULL;
 static HWND g_plEnableChk = NULL;
 static HWND g_plMaxFreqChk = NULL;
+static HWND g_plLogStatsChk = NULL;
 static HWND g_plRowLbl[4] = {}, g_plRowDec[4] = {}, g_plRowVal[4] = {}, g_plRowInc[4] = {};
 static int g_plSelected = 0;
 static bool g_plCreated = false;
+
+static void UpdatePluginManagerTheme() {
+    if (!g_hPluginWnd) return;
+    const BOOL dark = g_isLightTheme ? FALSE : TRUE;
+    const COLORREF caption = g_isLightTheme ? RGB(245, 245, 245) : RGB(32, 32, 36);
+    DwmSetWindowAttribute(g_hPluginWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    DwmSetWindowAttribute(g_hPluginWnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    RedrawWindow(g_hPluginWnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
 
 // control IDs inside the popup
 enum {
     PL_LIST = 2000,
     PL_ENABLE_CHK = 2001,
     PL_MAXFREQ_CHK = 2002,
+    PL_LOGSTATS_CHK = 2003,
     PL_ROW_BASE = 2100  // row i: dec = 2100 + i*3, val = +1, inc = +2
 };
 
@@ -3901,6 +3914,22 @@ static void PluginStep(int idx, int row, bool increment) {
 
 static void PluginShowSettings() {
     const int idx = g_plSelected;
+
+    // Measure the description text and size the "vessel" to fit it.
+    HDC hdc = GetDC(g_plDesc);
+    HFONT oldFont = (HFONT)SelectObject(hdc, g_hFont);
+    RECT calc = { 0, 0, 405, 0 };
+    DrawTextA(hdc, PluginDesc(idx), -1, &calc, DT_CALCRECT | DT_WORDBREAK);
+    SelectObject(hdc, oldFont);
+    ReleaseDC(g_plDesc, hdc);
+    const int descH = (calc.bottom - calc.top) + 8;
+    SetWindowTextA(g_plDesc, PluginDesc(idx));
+    SetWindowPos(g_plDesc, NULL, 200, 10, 405, descH, SWP_NOZORDER);
+
+    int y = 10 + descH + 12;
+    SetWindowPos(g_plEnableChk, NULL, 200, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    y += 30;
+
     SendMessageA(g_plEnableChk, BM_SETCHECK, PluginIsEnabled(idx) ? BST_CHECKED : BST_UNCHECKED, 0);
     const int rows = PluginRowCount(idx);
     for (int i = 0; i < 4; i++) {
@@ -3910,18 +3939,42 @@ static void PluginShowSettings() {
         if (g_plRowVal[i]) ShowWindow(g_plRowVal[i], show ? SW_SHOW : SW_HIDE);
         if (g_plRowInc[i]) ShowWindow(g_plRowInc[i], show ? SW_SHOW : SW_HIDE);
         if (show) {
+            SetWindowPos(g_plRowLbl[i], NULL, 200, y + 3, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            SetWindowPos(g_plRowDec[i], NULL, 356, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            SetWindowPos(g_plRowVal[i], NULL, 386, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            SetWindowPos(g_plRowInc[i], NULL, 458, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
             SetWindowTextA(g_plRowLbl[i], PluginParamName(idx, i));
             char buf[32];
             PluginGetParam(idx, i, buf, sizeof(buf));
             SetWindowTextA(g_plRowVal[i], buf);
+            y += 28;
         }
     }
     const bool mf = (idx == 4);
     if (g_plMaxFreqChk) {
         ShowWindow(g_plMaxFreqChk, mf ? SW_SHOW : SW_HIDE);
-        if (mf) SendMessageA(g_plMaxFreqChk, BM_SETCHECK, g_resamplerMaxFreq ? BST_CHECKED : BST_UNCHECKED, 0);
+        SetWindowPos(g_plMaxFreqChk, NULL, 200, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        if (mf) {
+            SendMessageA(g_plMaxFreqChk, BM_SETCHECK, g_resamplerMaxFreq ? BST_CHECKED : BST_UNCHECKED, 0);
+            y += 26;
+        }
+    }
+    if (g_plLogStatsChk) {
+        ShowWindow(g_plLogStatsChk, mf ? SW_SHOW : SW_HIDE);
+        SetWindowPos(g_plLogStatsChk, NULL, 200, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        if (mf) {
+            SendMessageA(g_plLogStatsChk, BM_SETCHECK, g_resamplerLogStats ? BST_CHECKED : BST_UNCHECKED, 0);
+            y += 26;
+        }
     }
     SetWindowTextA(g_plDesc, PluginDesc(idx));
+
+    // Fit the popup (and the list) to the content height.
+    const int contentH = y + 10;
+    SetWindowPos(g_plList, NULL, 0, 0, 170, contentH - 20, SWP_NOMOVE | SWP_NOZORDER);
+    RECT wr = { 0, 0, 620, contentH };
+    AdjustWindowRect(&wr, WS_CAPTION | WS_SYSMENU, FALSE);
+    SetWindowPos(g_hPluginWnd, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER);
 }
 
 static void DrawPluginPush(const DRAWITEMSTRUCT* pDIS, const char* label) {
@@ -4000,6 +4053,12 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SaveConfig();
                 return 0;
             }
+            if (id == PL_LOGSTATS_CHK) {
+                g_resamplerLogStats = (SendMessageA(g_plLogStatsChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                InvalidateRect(g_plLogStatsChk, NULL, TRUE);
+                SaveConfig();
+                return 0;
+            }
             if (id >= PL_ROW_BASE && id < PL_ROW_BASE + 12) {
                 const int rel = id - PL_ROW_BASE;
                 const int row = rel / 3;
@@ -4057,6 +4116,10 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (pDIS->CtlID == PL_MAXFREQ_CHK) {
                 DrawPluginCheckbox(pDIS, g_resamplerMaxFreq, "Maximize Frequency");
+                return TRUE;
+            }
+            if (pDIS->CtlID == PL_LOGSTATS_CHK) {
+                DrawPluginCheckbox(pDIS, g_resamplerLogStats, "Log Stats");
                 return TRUE;
             }
             if (pDIS->CtlID >= PL_ROW_BASE && pDIS->CtlID < PL_ROW_BASE + 12) {
@@ -4131,11 +4194,13 @@ static void ShowPluginManager(HWND parent) {
         }
         g_plMaxFreqChk = CreateWindowA("BUTTON", "Maximize Frequency", WS_CHILD | BS_OWNERDRAW,
             200, 220, 200, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_MAXFREQ_CHK), NULL, NULL);
+        g_plLogStatsChk = CreateWindowA("BUTTON", "Log Stats", WS_CHILD | BS_OWNERDRAW,
+            200, 246, 200, 20, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_LOGSTATS_CHK), NULL, NULL);
 
         for (int i = 0; i < 5; i++) {
             SendMessageA(g_plList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(PluginName(i)));
         }
-        HWND fontCtrls[] = { g_plList, g_plDesc, g_plEnableChk, g_plMaxFreqChk };
+        HWND fontCtrls[] = { g_plList, g_plDesc, g_plEnableChk, g_plMaxFreqChk, g_plLogStatsChk };
         for (HWND h : fontCtrls) SendMessageA(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
         for (int i = 0; i < 4; i++) {
             SendMessageA(g_plRowLbl[i], WM_SETFONT, reinterpret_cast<WPARAM>(g_hFontSmall ? g_hFontSmall : g_hFont), TRUE);

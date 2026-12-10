@@ -132,29 +132,17 @@ static HWND s_pressedCtrl = NULL;
 static bool s_isDraggingVal = false;
 static POINT s_dragValStartPt = { 0, 0 };
 
-// --- Smooth theme transition (Base/Theme change) ---
-static ThemeTokens s_themeFrom, s_themeTo;
-static UINT s_themeAnimStart = 0;
-static bool s_themeAnim = false;
+// --- Theme transition (Base/Theme change) ---
+// Instant switch: one synchronous atomic repaint. Per-control child repaint
+// cannot be animated smoothly, so no interpolation timer here.
 static constexpr UINT THEME_ANIM_TIMER_ID = 4242;
-static constexpr UINT THEME_ANIM_MS = 280;
-
-static COLORREF LerpColorref(COLORREF a, COLORREF b, double p) noexcept {
-    return RGB(
-        static_cast<BYTE>(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * p),
-        static_cast<BYTE>(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * p),
-        static_cast<BYTE>(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * p));
-}
 
 void BeginThemeTransition(const ThemeTokens& from) noexcept {
+    (void)from;
     if (!g_hwnd) return;
-    s_themeFrom = from;
-    s_themeTo = g_theme;
-    s_themeAnimStart = GetTickCount();
-    if (!s_themeAnim) {
-        s_themeAnim = true;
-        SetTimer(g_hwnd, THEME_ANIM_TIMER_ID, 16, nullptr);
-    }
+    KillTimer(g_hwnd, THEME_ANIM_TIMER_ID);
+    g_backingDirty = true;
+    RedrawWindow(g_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
 }
 
 static BYTE GetEffectiveCardAlphaByte() noexcept {
@@ -3922,45 +3910,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         EndPaint(hwnd, &ps);
-        return 0;
-    }
-    if (msg == WM_TIMER && wParam == THEME_ANIM_TIMER_ID) {
-        UINT el = GetTickCount() - s_themeAnimStart;
-        double p = (std::min)(1.0, static_cast<double>(el) / THEME_ANIM_MS);
-        p = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p); // ease-out cubic
-        COLORREF* cur = reinterpret_cast<COLORREF*>(&g_theme);
-        const COLORREF* from = reinterpret_cast<const COLORREF*>(&s_themeFrom);
-        const COLORREF* to = reinterpret_cast<const COLORREF*>(&s_themeTo);
-        constexpr size_t tokCount = sizeof(ThemeTokens) / sizeof(COLORREF);
-        for (size_t i = 0; i < tokCount; ++i) cur[i] = LerpColorref(from[i], to[i], p);
-        // Keep solid GDI brushes in sync with the interpolated tokens
-        DeleteGdiObjects(
-            g_hBrushBg, g_hBrushCard, g_hBrushEdit, g_hPenCardBorder, g_hPenEditBorder,
-            g_hBrushAccent, g_hBrushAccentSubtle, g_hPenAccent, g_hBrushText,
-            g_hPenAccentThin, g_hBrushPreviewBezel, g_hBrushPreviewActive
-        );
-        g_hBrushBg = CreateSolidBrush(g_theme.bg);
-        g_hBrushCard = CreateSolidBrush(g_theme.cardBg);
-        g_hBrushEdit = CreateSolidBrush(g_theme.editBg);
-        g_hPenCardBorder = CreatePen(PS_SOLID, 1, g_theme.cardBorder);
-        g_hPenEditBorder = CreatePen(PS_SOLID, 1, g_theme.border);
-        g_hBrushAccent = CreateSolidBrush(g_colorAccent);
-        g_hBrushAccentSubtle = CreateSolidBrush(g_colorAccentSubtle);
-        g_hPenAccent = CreatePen(PS_SOLID, 2, g_colorAccent);
-        g_hBrushText = CreateSolidBrush(g_theme.text);
-        g_hPenAccentThin = CreatePen(PS_SOLID, 1, g_colorAccent);
-        g_hBrushPreviewBezel = CreateSolidBrush(g_theme.previewBezel);
-        g_hBrushPreviewActive = CreateSolidBrush(g_theme.previewActive);
-        g_backingDirty = true;
-        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
-        if (p >= 1.0) {
-            // Animation done: exact target colors, timer killed - zero overhead
-            KillTimer(hwnd, THEME_ANIM_TIMER_ID);
-            s_themeAnim = false;
-            g_theme = s_themeTo;
-            g_backingDirty = true;
-            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
-        }
         return 0;
     }
     if (msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_SETTINGCHANGE) {

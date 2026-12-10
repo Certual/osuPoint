@@ -3763,6 +3763,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 // ---------------------------------------------------------------------------
 // Plugin Manager popup (Extrapolate / Anti-Noise / Motion Filter / Reconstructor / Temporal Resampler)
 // ---------------------------------------------------------------------------
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
+
 static HWND g_hPluginWnd = NULL;
 static HWND g_plList = NULL;
 static HWND g_plDesc = NULL;
@@ -4025,7 +4028,7 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 const bool sel = (pDIS->itemState & ODS_SELECTED) != 0;
                 FillRect(pDIS->hDC, &pDIS->rcItem, g_hBrushBg);
                 RECT rc = pDIS->rcItem;
-                InflateRect(&rc, -2, -2);
+                InflateRect(&rc, -3, -3);
                 HBRUSH bg = CreateSolidBrush(sel ? g_colorAccent : COLOR_EDIT_BG);
                 HPEN pen = CreatePen(PS_SOLID, 1, sel ? g_colorAccent : COLOR_BORDER);
                 HGDIOBJ ob = SelectObject(pDIS->hDC, bg);
@@ -4040,6 +4043,8 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SetTextColor(pDIS->hDC, sel ? RGB(255, 255, 255) : (g_isLightTheme ? RGB(30, 30, 34) : RGB(220, 220, 225)));
                 SetBkMode(pDIS->hDC, TRANSPARENT);
                 RECT textRc = pDIS->rcItem;
+                textRc.left += 14;
+                textRc.right -= 6;
                 DrawTextA(pDIS->hDC, label, -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 return TRUE;
             }
@@ -4089,19 +4094,27 @@ static LRESULT CALLBACK PluginWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
 static void ShowPluginManager(HWND parent) {
     if (!g_plCreated) {
-        WNDCLASSA wc = { 0 };
+        WNDCLASSEXA wc = { 0 };
+        wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = PluginWndProc;
         wc.hInstance = GetModuleHandleA(NULL);
         wc.hCursor = LoadCursor(NULL, IDC_ARROW);
         wc.hbrBackground = g_hBrushBg;
+        wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
+        wc.hIconSm = wc.hIcon;
         wc.lpszClassName = "osuPoint_Plugins";
-        RegisterClassA(&wc);
+        RegisterClassExA(&wc);
 
         RECT rc = { 0, 0, 620, 276 };
         AdjustWindowRect(&rc, WS_CAPTION | WS_SYSMENU, FALSE);
         g_hPluginWnd = CreateWindowA("osuPoint_Plugins", "osu!Point - Plugin Manager",
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
             rc.right - rc.left, rc.bottom - rc.top, parent, NULL, wc.hInstance, NULL);
+
+        BOOL dark = TRUE;
+        COLORREF caption = g_isLightTheme ? RGB(245, 245, 245) : RGB(32, 32, 36);
+        DwmSetWindowAttribute(g_hPluginWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        DwmSetWindowAttribute(g_hPluginWnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
 
         g_plList = CreateWindowA("LISTBOX", NULL, WS_CHILD | WS_VISIBLE | LBS_NOTIFY | WS_VSCROLL | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED,
             10, 10, 170, 240, g_hPluginWnd, (HMENU)(LONG_PTR)(PL_LIST), NULL, NULL);

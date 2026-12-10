@@ -3819,13 +3819,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1021: case 1024: case 1028: case 1031: case 1036: case 1056: case 1071: label = "+"; break;
                 default: break;
             }
-            if (isClassicBtn) {
-                RECT tRc = pDIS->rcItem;
-                tRc.left += 8;
-                DrawTextA(pDIS->hDC, label, -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            } else {
-                DrawTextA(pDIS->hDC, label, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
+            DrawTextA(pDIS->hDC, label, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             return TRUE;
         }
 

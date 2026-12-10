@@ -740,6 +740,18 @@ void LoadBackgroundImage(const std::string& path) {
     ApplyBgBlur();
 }
 
+// Updates an owner-draw value button only when its text actually changes -
+// each avoided repaint is one less visible flash (SetWindowText itself
+// invalidates, so no separate InvalidateRect is needed).
+static void SetOwnerDrawTextIfChanged(HWND h, const char* buf) {
+    if (!h) return;
+    char cur[32] = "";
+    GetWindowTextA(h, cur, sizeof(cur));
+    if (strcmp(cur, buf) != 0) {
+        SetWindowTextA(h, buf);
+    }
+}
+
 void UpdateBlurDisplay() {
     if (btnBlurVal) {
         char buf[16];
@@ -748,8 +760,7 @@ void UpdateBlurDisplay() {
         } else {
             snprintf(buf, sizeof(buf), "%d px", g_bgBlur);
         }
-        SetWindowTextA(btnBlurVal, buf);
-        InvalidateRect(btnBlurVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnBlurVal, buf);
     }
 }
 
@@ -771,8 +782,7 @@ void UpdateOpacityDisplay() {
     if (btnOpacityVal) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%d%%", g_uiOpacity);
-        SetWindowTextA(btnOpacityVal, buf);
-        InvalidateRect(btnOpacityVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnOpacityVal, buf);
     }
     g_backingDirty = true;
 }
@@ -790,8 +800,7 @@ void UpdateExtrapolateDisplay() {
         } else {
             snprintf(buf, sizeof(buf), "%.0f mm", g_extrapolationMm);
         }
-        SetWindowTextA(btnExtraVal, buf);
-        InvalidateRect(btnExtraVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnExtraVal, buf);
     }
 }
 
@@ -803,8 +812,7 @@ void UpdateAntiNoiseDisplay() {
         } else {
             snprintf(buf, sizeof(buf), "%d%%", g_filterPercent);
         }
-        SetWindowTextA(btnAntiNoiseVal, buf);
-        InvalidateRect(btnAntiNoiseVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnAntiNoiseVal, buf);
     }
 }
 
@@ -816,8 +824,7 @@ void UpdateMotionFilterDisplay() {
         } else {
             snprintf(buf, sizeof(buf), "%d%%", g_motionFilterPercent);
         }
-        SetWindowTextA(btnMotionFilterVal, buf);
-        InvalidateRect(btnMotionFilterVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnMotionFilterVal, buf);
     }
 }
 
@@ -825,8 +832,7 @@ void UpdateRatioPrecisionDisplay() {
     if (btnRatioPrecVal) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%d digits", g_ratioPrecision);
-        SetWindowTextA(btnRatioPrecVal, buf);
-        InvalidateRect(btnRatioPrecVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnRatioPrecVal, buf);
     }
 }
 
@@ -840,8 +846,7 @@ void UpdateSpinDisplay() {
         } else {
             snprintf(buf, sizeof(buf), "%d%%", g_spinPercent);
         }
-        SetWindowTextA(btnSpinVal, buf);
-        InvalidateRect(btnSpinVal, NULL, FALSE);
+        SetOwnerDrawTextIfChanged(btnSpinVal, buf);
     }
 }
 

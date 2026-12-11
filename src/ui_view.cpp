@@ -1721,8 +1721,9 @@ void SetAcrylicBlur(HWND hwnd, bool enable) {
         if (enable) {
             policy.AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND;
             policy.AccentFlags = 2;
-            // pastel tint: light in both themes, dark theme just slightly deeper
-            policy.GradientColor = g_isLightTheme ? 0xC0F6F6FB : 0xA8E8E8F0;
+            // pastel osu-pink tint so the blur reads as real acrylic,
+            // not just a lighter window (GradientColor is ABGR)
+            policy.GradientColor = g_isLightTheme ? 0x60EEE4FF : 0x78C4B4FF;
         } else {
             policy.AccentState = ACCENT_DISABLED;
         }
@@ -2300,13 +2301,13 @@ void SwitchTab(int tabIndex) {
         chkAntiAlias, btnAreaOpacity,
         chkOutline, btnOutlineOpacity,
         btnSetBg, btnClearBg,
-        chkCopyBgImage, chkDeleteOldBg
+        chkCopyBgImage, chkDeleteOldBg,
+        chkAreaText, chkAreaArrows
     };
 
     HWND themeControls[] = {
         lblPalette, hCboPalette,
         lblBaseTheme, hCboBaseTheme,
-        chkAreaText, chkAreaArrows,
         btnPickPalette, btnSavePalette, btnDelPalette
     };
 
@@ -2474,6 +2475,8 @@ void RelayoutUI(HWND hwnd) {
         { btnClearBg,       162, 186, 136, 24 },
         { chkCopyBgImage,    18, 216, 136, 22 },
         { chkDeleteOldBg,   162, 216, 136, 22 },
+        { chkAreaText,       18, 242, 136, 22 },
+        { chkAreaArrows,    162, 242, 136, 22 },
 
         // [57..63] Theme SubTab Controls
         { lblPalette,        18,  82,  56, 20 },
@@ -2483,8 +2486,6 @@ void RelayoutUI(HWND hwnd) {
         { btnPickPalette,    18, 140,  90, 24 },
         { btnSavePalette,   113, 140,  90, 24 },
         { btnDelPalette,    208, 140,  90, 24 },
-        { chkAreaText,       18, 170, 136, 22 },
-        { chkAreaArrows,    162, 170, 136, 22 },
 
         // [64..65] Misc Tab Controls
         { btnHelp,           18,  48, 136, 24 },

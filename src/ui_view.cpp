@@ -1696,17 +1696,9 @@ void SetAcrylicBlur(HWND hwnd, bool enable) {
     } WINDOWCOMPOSITIONATTRIBDATA;
     typedef BOOL(WINAPI* pfnSetWindowCompositionAttribute)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
 
-    // Try Windows 11 DWM backdrop attribute first (DWMWA_SYSTEMBACKDROP_TYPE = 38)
-    static const int DWMWA_BACKDROP_TYPE = 38;
-    int backdrop = enable ? 3 : 1;
-    HRESULT hr = DwmSetWindowAttribute(hwnd, (DWORD)DWMWA_BACKDROP_TYPE, &backdrop, sizeof(backdrop));
-    if (SUCCEEDED(hr)) {
-        MARGINS margins = { -1, -1, -1, -1 };
-        DwmExtendFrameIntoClientArea(hwnd, &margins);
-        return;
-    }
-
-    // Fallback: Windows 10 SetWindowCompositionAttribute
+    // Always use the SetWindowCompositionAttribute acrylic: the Win11 DWM
+    // backdrop (DWMWA_SYSTEMBACKDROP_TYPE) ignores our pastel tint and just
+    // renders the system white blur.
     static pfnSetWindowCompositionAttribute setWindowCompositionAttribute = nullptr;
     static bool resolved = false;
     if (!resolved) {

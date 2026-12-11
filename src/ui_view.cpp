@@ -3856,13 +3856,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
             if (isClassicChk) {
-                // GDI Rectangle clips a 2px pen to 1px on the top/left walls,
-                // so draw the walls explicitly: 2px on all four sides.
+                // 1px walls on all four sides, drawn explicitly for symmetry
                 RECT walls[4] = {
-                    { boxRc.left, boxRc.top, boxRc.right, boxRc.top + 2 },
-                    { boxRc.left, boxRc.bottom - 2, boxRc.right, boxRc.bottom },
-                    { boxRc.left, boxRc.top, boxRc.left + 2, boxRc.bottom },
-                    { boxRc.right - 2, boxRc.top, boxRc.right, boxRc.bottom }
+                    { boxRc.left, boxRc.top, boxRc.right, boxRc.top + 1 },
+                    { boxRc.left, boxRc.bottom - 1, boxRc.right, boxRc.bottom },
+                    { boxRc.left, boxRc.top, boxRc.left + 1, boxRc.bottom },
+                    { boxRc.right - 1, boxRc.top, boxRc.right, boxRc.bottom }
                 };
                 HBRUSH wallBrush = CreateSolidBrush(isChecked ? g_colorAccent : COLOR_BORDER);
                 for (auto& wl : walls) FillRect(pDIS->hDC, &wl, wallBrush);
@@ -3873,8 +3872,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             if (isChecked) {
                 if (isClassicChk) {
-                    // retro style: inner filled square, 1px gap from the 2px border
-                    int inset = 3;
+                    // retro style: inner filled square, 1px gap from the 1px border
+                    int inset = 2;
                     RECT inner = { boxRc.left + inset, boxRc.top + inset,
                                    boxRc.right - inset, boxRc.bottom - inset };
                     HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);

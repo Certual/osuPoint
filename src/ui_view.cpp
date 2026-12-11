@@ -1291,10 +1291,10 @@ static void DrawPreview(HDC hdc) {
         if (isClassic) {
             // v0.1.0 center: diamond between a cross and a dot
             Gdiplus::Point dia[4] = {
-                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) - 6),
-                Gdiplus::Point(static_cast<int>(cx) + 6, static_cast<int>(cy)),
-                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) + 6),
-                Gdiplus::Point(static_cast<int>(cx) - 6, static_cast<int>(cy))
+                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) - 3),
+                Gdiplus::Point(static_cast<int>(cx) + 3, static_cast<int>(cy)),
+                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) + 3),
+                Gdiplus::Point(static_cast<int>(cx) - 3, static_cast<int>(cy))
             };
             Gdiplus::SolidBrush centerDot(Gdiplus::Color(255, 255, 255, 255));
             g.FillPolygon(&centerDot, dia, 4);
@@ -1344,10 +1344,10 @@ static void DrawPreview(HDC hdc) {
         if (isClassic) {
             // v0.1.0 center: pixelated diamond between a cross and a dot
             POINT dia[4] = {
-                { g_previewCenter.x, g_previewCenter.y - 6 },
-                { g_previewCenter.x + 6, g_previewCenter.y },
-                { g_previewCenter.x, g_previewCenter.y + 6 },
-                { g_previewCenter.x - 6, g_previewCenter.y }
+                { g_previewCenter.x, g_previewCenter.y - 3 },
+                { g_previewCenter.x + 3, g_previewCenter.y },
+                { g_previewCenter.x, g_previewCenter.y + 3 },
+                { g_previewCenter.x - 3, g_previewCenter.y }
             };
             HGDIOBJ oldDotBrush = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
             Polygon(hdc, dia, 4);

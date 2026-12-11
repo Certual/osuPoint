@@ -3854,7 +3854,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         // Owner-drawn checkboxes
-        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064 || pDIS->CtlID == 1073 || pDIS->CtlID == 1075) {
+        if (pDIS->CtlID == 1002 || pDIS->CtlID == 1004 || pDIS->CtlID == 1005 || pDIS->CtlID == 1006 || pDIS->CtlID == 1007 || pDIS->CtlID == 1009 || pDIS->CtlID == 1025 || pDIS->CtlID == 1032 || pDIS->CtlID == 1033 || pDIS->CtlID == 1053 || pDIS->CtlID == 1057 || pDIS->CtlID == 1058 || pDIS->CtlID == 1064 || pDIS->CtlID == 1073 || pDIS->CtlID == 1075 || pDIS->CtlID == 1076 || pDIS->CtlID == 1077) {
             bool isChecked = false;
             const char* label = "";
             switch (pDIS->CtlID) {
@@ -4903,7 +4903,8 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     hCboStyle = CreateWindowA("COMBOBOX", "", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1059), NULL, NULL);
     SetWindowLongPtrA(hCboStyle, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CboSubclassProc));
     SendMessageA(hCboStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Normal"));
-    SendMessageA(hCboStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Acrylic"));
+    // Acrylic style removed: only Normal is offered now
+    g_uiStyle = UI_STYLE_NORMAL;
     SendMessage(hCboStyle, CB_SETCURSEL, g_uiStyle, 0);
 
     lblBlurType = CreateWindowA("STATIC", "Blur Type:", WS_CHILD, 0, 0, 0, 0, g_hwnd, NULL, NULL, NULL);
@@ -5009,9 +5010,8 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
         }
     }
 
-    if (g_uiStyle == UI_STYLE_ACRYLIC) {
-        SetAcrylicBlur(g_hwnd, true);
-    }
+    // Acrylic style removed: make sure no leftover accent stays enabled
+    SetAcrylicBlur(g_hwnd, false);
 
     RefreshPresetCombo();
     RefreshPaletteCombo();

@@ -31,6 +31,8 @@ HWND chkDebugMode = NULL;
 HWND chkStartWin = NULL;
 HWND btnPluginManager = NULL;
 HWND chkPluginsBypass = NULL;
+HWND chkAreaText = NULL;
+HWND chkAreaArrows = NULL;
 
 static void ShowPluginManager(HWND parent);
 static void UpdatePluginManagerTheme();
@@ -1289,12 +1291,14 @@ static void DrawPreview(HDC hdc) {
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
         if (isClassic) {
-            // v0.1.0 center: diamond between a cross and a dot
-            Gdiplus::Point dia[4] = {
-                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) - 3),
-                Gdiplus::Point(static_cast<int>(cx) + 3, static_cast<int>(cy)),
-                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) + 3),
-                Gdiplus::Point(static_cast<int>(cx) - 3, static_cast<int>(cy))
+            // v0.1.0 center: diamond between a cross and a dot (same polygon
+            // as the GDI path, antialiased edges blend ~0.5px - compensated
+            // by the +0.5f inflation)
+            Gdiplus::PointF dia[4] = {
+                Gdiplus::PointF(cx, cy - 4.0f),
+                Gdiplus::PointF(cx + 4.0f, cy),
+                Gdiplus::PointF(cx, cy + 4.0f),
+                Gdiplus::PointF(cx - 4.0f, cy)
             };
             Gdiplus::SolidBrush centerDot(Gdiplus::Color(255, 255, 255, 255));
             g.FillPolygon(&centerDot, dia, 4);
@@ -1342,16 +1346,18 @@ static void DrawPreview(HDC hdc) {
 
         SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
         if (isClassic) {
-            // v0.1.0 center: pixelated diamond between a cross and a dot
-            POINT dia[4] = {
-                { g_previewCenter.x, g_previewCenter.y - 3 },
-                { g_previewCenter.x + 3, g_previewCenter.y },
-                { g_previewCenter.x, g_previewCenter.y + 3 },
-                { g_previewCenter.x - 3, g_previewCenter.y }
-            };
-            HGDIOBJ oldDotBrush = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
-            Polygon(hdc, dia, 4);
-            SelectObject(hdc, oldDotBrush);
+            // v0.1.0 center: chunky pixelated diamond between a cross and a
+            // dot - drawn as 2px-tall rows so the staircase is visible
+            const int r = 4;
+            const int chunk = 2;
+            for (int k = -r; k < r; k += chunk) {
+                int dy = k + chunk / 2;
+                int half = (r - (dy > 0 ? dy : -dy)) * chunk / 2;
+                if (half <= 0) continue;
+                RECT row = { g_previewCenter.x - half, g_previewCenter.y + k,
+                             g_previewCenter.x + half, g_previewCenter.y + k + chunk };
+                FillRect(hdc, &row, reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+            }
         } else {
             MoveToEx(hdc, g_previewCenter.x - 5, g_previewCenter.y, NULL);
             LineTo(hdc, g_previewCenter.x + 6, g_previewCenter.y);
@@ -1364,12 +1370,15 @@ static void DrawPreview(HDC hdc) {
         if (accentOutPen) DeleteObject(accentOutPen);
     }
 
-    if (isClassic) {
+    // corner brackets + area size caption, drawn for all theme bases
+    COLORREF bracketCol = g_isLightTheme ? RGB(120, 120, 130) : RGB(85, 85, 95);
+    COLORREF mmCol = g_isLightTheme ? RGB(110, 110, 120) : RGB(72, 72, 80);
+    if (g_showAreaArrows) {
         // square corner brackets framing the preview panel, offset outward
-        // by the bezel gap, muted white (v0.1.0 look)
+        // by the bezel gap
         Gdiplus::Graphics gB(hdc);
         gB.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        Gdiplus::Pen bracketPen(Gdiplus::Color(255, 85, 85, 95), 1.0f);
+        Gdiplus::Pen bracketPen(Gdiplus::Color(255, GetRValue(bracketCol), GetGValue(bracketCol), GetBValue(bracketCol)), 1.0f);
         const float inset = 6.0f;   // small inward offset from the act corners
         const float bracketL = 8.0f;
         const float bx2[2] = { act_left + inset, act_left + active_w - inset };
@@ -1385,13 +1394,15 @@ static void DrawPreview(HDC hdc) {
                 gB.DrawLine(&bracketPen, cx0, cy0, cx0, cy0 + dys[iy] * bracketL);
             }
         }
+    }
+    if (g_showAreaText) {
         // area size in mm, raised to the bracket level, same muted color
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(bx2[1]) - 160, static_cast<int>(by2[1]) - 18,
-                      static_cast<int>(bx2[1]) - 4, static_cast<int>(by2[1]) - 4 };
+        RECT mmRc = { static_cast<int>(act_left + active_w) - 160, static_cast<int>(act_top + active_h) - 18,
+                      static_cast<int>(act_left + active_w) - 4, static_cast<int>(act_top + active_h) - 4 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(72, 72, 80));
+        SetTextColor(hdc, mmCol);
         SelectObject(hdc, g_hFontTiny);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }
@@ -1710,7 +1721,8 @@ void SetAcrylicBlur(HWND hwnd, bool enable) {
         if (enable) {
             policy.AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND;
             policy.AccentFlags = 2;
-            policy.GradientColor = g_isLightTheme ? 0x60F3F3F8 : 0x80101014;
+            // pastel tint: light in both themes, dark theme just slightly deeper
+            policy.GradientColor = g_isLightTheme ? 0xC0F6F6FB : 0xA8E8E8F0;
         } else {
             policy.AccentState = ACCENT_DISABLED;
         }
@@ -2230,7 +2242,7 @@ void UpdateAppFonts(int dpi) {
         chkOutline, btnOutlineOpacity,
         btnSetBg, btnClearBg,
         chkCopyBgImage, chkDeleteOldBg,
-        chkDebugMode,
+        chkDebugMode, chkAreaText, chkAreaArrows,
         chkStartWin,
         lblPalette, hCboPalette,
         lblBaseTheme, hCboBaseTheme,
@@ -2288,19 +2300,19 @@ void SwitchTab(int tabIndex) {
         chkAntiAlias, btnAreaOpacity,
         chkOutline, btnOutlineOpacity,
         btnSetBg, btnClearBg,
-        chkCopyBgImage, chkDeleteOldBg,
-        chkDebugMode,
-        chkStartWin
+        chkCopyBgImage, chkDeleteOldBg
     };
 
     HWND themeControls[] = {
         lblPalette, hCboPalette,
         lblBaseTheme, hCboBaseTheme,
+        chkAreaText, chkAreaArrows,
         btnPickPalette, btnSavePalette, btnDelPalette
     };
 
     HWND miscControls[] = {
-        btnHelp, chkUnlockLimits
+        btnHelp, chkUnlockLimits,
+        chkDebugMode, chkStartWin
     };
 
     HWND subTabButtons[] = {
@@ -2462,8 +2474,6 @@ void RelayoutUI(HWND hwnd) {
         { btnClearBg,       162, 186, 136, 24 },
         { chkCopyBgImage,    18, 216, 136, 22 },
         { chkDeleteOldBg,   162, 216, 136, 22 },
-        { chkDebugMode,      18, 242, 136, 22 },
-        { chkStartWin,      162, 242, 136, 22 },
 
         // [57..63] Theme SubTab Controls
         { lblPalette,        18,  82,  56, 20 },
@@ -2473,10 +2483,14 @@ void RelayoutUI(HWND hwnd) {
         { btnPickPalette,    18, 140,  90, 24 },
         { btnSavePalette,   113, 140,  90, 24 },
         { btnDelPalette,    208, 140,  90, 24 },
+        { chkAreaText,       18, 170, 136, 22 },
+        { chkAreaArrows,    162, 170, 136, 22 },
 
         // [64..65] Misc Tab Controls
         { btnHelp,           18,  48, 136, 24 },
-        { chkUnlockLimits,  162,  49, 136, 22 }
+        { chkUnlockLimits,  162,  49, 136, 22 },
+        { chkDebugMode,      18,  82, 136, 22 },
+        { chkStartWin,      162,  82, 136, 22 }
     };
 
     HDWP hdwp = BeginDeferWindowPos(static_cast<int>(sizeof(items) / sizeof(items[0])));
@@ -3391,6 +3405,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             InvalidateRect(hwnd, NULL, FALSE);
             SaveConfig();
         }
+        if (LOWORD(wParam) == 1076) {
+            g_showAreaText = !g_showAreaText;
+            if (chkAreaText) InvalidateRect(chkAreaText, NULL, FALSE);
+            SaveConfig();
+            TriggerBackingRedraw(hwnd);
+        }
+        if (LOWORD(wParam) == 1077) {
+            g_showAreaArrows = !g_showAreaArrows;
+            if (chkAreaArrows) InvalidateRect(chkAreaArrows, NULL, FALSE);
+            SaveConfig();
+            TriggerBackingRedraw(hwnd);
+        }
         if (LOWORD(wParam) == 1074) {
             ShowPluginManager(hwnd);
         }
@@ -3854,6 +3880,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case 1064: isChecked = (g_uiAreaOpacity != 0); label = "Area Opacity"; break;
                 case 1073: isChecked = g_startWithWindows; label = "Start Win"; break;
                 case 1075: isChecked = g_pluginsBypass; label = "Bypass"; break;
+                case 1076: isChecked = g_showAreaText; label = "Area Text"; break;
+                case 1077: isChecked = g_showAreaArrows; label = "Area Arrows"; break;
                 default: break;
             }
 
@@ -3861,50 +3889,28 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             int boxY = (pDIS->rcItem.bottom - pDIS->rcItem.top - boxSize) / 2;
             RECT boxRc = { 0, boxY, boxSize, boxY + boxSize };
 
-            const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
-            HBRUSH boxBg = CreateSolidBrush((isChecked && !isClassicChk) ? g_colorAccent : COLOR_EDIT_BG);
-            HPEN boxPen = CreatePen(PS_SOLID, (isClassicChk && isChecked) ? 2 : 1, isChecked ? g_colorAccent : COLOR_BORDER);
+            // all bases: square with 1px walls + inner accent square when checked
+            HBRUSH boxBg = CreateSolidBrush(COLOR_EDIT_BG);
+            HPEN boxPen = CreatePen(PS_SOLID, 1, isChecked ? g_colorAccent : COLOR_BORDER);
             HGDIOBJ ob = SelectObject(pDIS->hDC, boxBg);
             HGDIOBJ op = SelectObject(pDIS->hDC, boxPen);
-            if (isClassicChk) {
-                // 1px walls on all four sides, drawn explicitly for symmetry
-                RECT walls[4] = {
-                    { boxRc.left, boxRc.top, boxRc.right, boxRc.top + 1 },
-                    { boxRc.left, boxRc.bottom - 1, boxRc.right, boxRc.bottom },
-                    { boxRc.left, boxRc.top, boxRc.left + 1, boxRc.bottom },
-                    { boxRc.right - 1, boxRc.top, boxRc.right, boxRc.bottom }
-                };
-                HBRUSH wallBrush = CreateSolidBrush(isChecked ? g_colorAccent : COLOR_BORDER);
-                for (auto& wl : walls) FillRect(pDIS->hDC, &wl, wallBrush);
-                DeleteObject(wallBrush);
-            } else {
-                RoundRect(pDIS->hDC, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
-            }
+            RECT walls[4] = {
+                { boxRc.left, boxRc.top, boxRc.right, boxRc.top + 1 },
+                { boxRc.left, boxRc.bottom - 1, boxRc.right, boxRc.bottom },
+                { boxRc.left, boxRc.top, boxRc.left + 1, boxRc.bottom },
+                { boxRc.right - 1, boxRc.top, boxRc.right, boxRc.bottom }
+            };
+            HBRUSH wallBrush = CreateSolidBrush(isChecked ? g_colorAccent : COLOR_BORDER);
+            for (auto& wl : walls) FillRect(pDIS->hDC, &wl, wallBrush);
+            DeleteObject(wallBrush);
 
             if (isChecked) {
-                if (isClassicChk) {
-                    // retro style: inner filled square, 2px gap from the 1px border
-                    int inset = 3;
-                    RECT inner = { boxRc.left + inset, boxRc.top + inset,
-                                   boxRc.right - inset, boxRc.bottom - inset };
-                    HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);
-                    FillRect(pDIS->hDC, &inner, innerBrush);
-                    DeleteObject(innerBrush);
-                } else {
-                    HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-                    HGDIOBJ oldWhitePen = SelectObject(pDIS->hDC, whitePen);
-                    int bx = boxRc.left;
-                    int by = boxRc.top;
-                    int bs = boxSize;
-                    POINT chkPts[3] = {
-                        { bx + static_cast<int>(bs * 0.22), by + static_cast<int>(bs * 0.50) },
-                        { bx + static_cast<int>(bs * 0.44), by + static_cast<int>(bs * 0.72) },
-                        { bx + static_cast<int>(bs * 0.78), by + static_cast<int>(bs * 0.28) }
-                    };
-                    Polyline(pDIS->hDC, chkPts, 3);
-                    SelectObject(pDIS->hDC, oldWhitePen);
-                    DeleteObject(whitePen);
-                }
+                int inset = 3;
+                RECT inner = { boxRc.left + inset, boxRc.top + inset,
+                               boxRc.right - inset, boxRc.bottom - inset };
+                HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);
+                FillRect(pDIS->hDC, &inner, innerBrush);
+                DeleteObject(innerBrush);
             }
 
             SelectObject(pDIS->hDC, ob);
@@ -3916,7 +3922,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             txtRc.left += boxSize + (std::max)(4, static_cast<int>(std::round(5.0 * g_uiScale)));
 
             COLORREF chkTextCol = COLOR_TEXT;
-            if (s_pBgBitmap && !isClassicChk) {
+            if (s_pBgBitmap) {
                 POINT pt = { 0, 0 };
                 MapWindowPoints(pDIS->hwndItem, hwnd, &pt, 1);
                 int tw = txtRc.right - txtRc.left;
@@ -4298,28 +4304,31 @@ static void DrawPluginCheckbox(const DRAWITEMSTRUCT* pDIS, bool checked, const c
     const int box = 14;
     const int boxY = pDIS->rcItem.top + ((pDIS->rcItem.bottom - pDIS->rcItem.top) - box) / 2;
     RECT boxRc = { pDIS->rcItem.left, boxY, pDIS->rcItem.left + box, boxY + box };
-    HBRUSH boxBg = CreateSolidBrush(checked ? g_colorAccent : COLOR_EDIT_BG);
-    const bool isClassicChk = (_stricmp(g_themeBase.c_str(), "classic") == 0);
-    HPEN boxPen = CreatePen(PS_SOLID, 1, (!isClassicChk && checked) ? g_colorAccent : COLOR_BORDER);
+    HBRUSH boxBg = CreateSolidBrush(COLOR_EDIT_BG);
+    HPEN boxPen = CreatePen(PS_SOLID, 1, checked ? g_colorAccent : COLOR_BORDER);
     HGDIOBJ ob = SelectObject(hdc, boxBg);
     HGDIOBJ op = SelectObject(hdc, boxPen);
-    if (isClassicChk) {
-        Rectangle(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom);
-    } else {
-        RoundRect(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, 4, 4);
-    }
+    // same style as the main checkboxes: 1px walls + inner accent square
+    RECT walls[4] = {
+        { boxRc.left, boxRc.top, boxRc.right, boxRc.top + 1 },
+        { boxRc.left, boxRc.bottom - 1, boxRc.right, boxRc.bottom },
+        { boxRc.left, boxRc.top, boxRc.left + 1, boxRc.bottom },
+        { boxRc.right - 1, boxRc.top, boxRc.right, boxRc.bottom }
+    };
+    HBRUSH wallBrush = CreateSolidBrush(checked ? g_colorAccent : COLOR_BORDER);
+    for (auto& wl : walls) FillRect(hdc, &wl, wallBrush);
+    DeleteObject(wallBrush);
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(boxBg);
     DeleteObject(boxPen);
     if (checked) {
-        HPEN whitePen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-        HGDIOBJ ow = SelectObject(hdc, whitePen);
-        MoveToEx(hdc, boxRc.left + 3, boxRc.top + 7, NULL);
-        LineTo(hdc, boxRc.left + 6, boxRc.top + 10);
-        LineTo(hdc, boxRc.left + 11, boxRc.top + 4);
-        SelectObject(hdc, ow);
-        DeleteObject(whitePen);
+        int inset = 3;
+        RECT inner = { boxRc.left + inset, boxRc.top + inset,
+                       boxRc.right - inset, boxRc.bottom - inset };
+        HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);
+        FillRect(hdc, &inner, innerBrush);
+        DeleteObject(innerBrush);
     }
     RECT textRc = pDIS->rcItem;
     textRc.left = boxRc.right + 8;
@@ -4934,6 +4943,8 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
     chkDeleteOldBg = CreateWindowA("BUTTON", "Delete Old", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1033), NULL, NULL);
     chkDebugMode = CreateWindowA("BUTTON", "Debug Mode", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1007), NULL, NULL);
     chkStartWin = CreateWindowA("BUTTON", "Start Win", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1073), NULL, NULL);
+    chkAreaText = CreateWindowA("BUTTON", "Area Text", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1076), NULL, NULL);
+    chkAreaArrows = CreateWindowA("BUTTON", "Area Arrows", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1077), NULL, NULL);
     btnPluginManager = CreateWindowA("BUTTON", "Plugin Manager", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1074), NULL, NULL);
     chkPluginsBypass = CreateWindowA("BUTTON", "Bypass Plugins", WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, g_hwnd, reinterpret_cast<HMENU>(1075), NULL, NULL);
 
@@ -4977,7 +4988,7 @@ bool InitUI(HINSTANCE hInst, int nCmdShow) {
         chkOutline, btnOutlineOpacity,
         btnSetBg, btnClearBg,
         chkCopyBgImage, chkDeleteOldBg,
-        chkDebugMode,
+        chkDebugMode, chkAreaText, chkAreaArrows,
         chkStartWin,
         btnPickPalette, btnSavePalette, btnDelPalette,
         btnHelp, chkUnlockLimits

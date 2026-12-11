@@ -62,6 +62,8 @@ extern std::string g_themeBase;
 extern std::string g_bgImagePath;
 extern bool g_copyBgImage;
 extern bool g_deleteOldBgImage;
+extern bool g_showAreaText;
+extern bool g_showAreaArrows;
 extern bool g_startWithWindows;
 
 // Plugin Manager (Reconstructor / Temporal Resampler)

@@ -54,6 +54,8 @@ std::string g_themeBase = "dark";
 std::string g_bgImagePath = "";
 bool g_copyBgImage = true;
 bool g_deleteOldBgImage = false;
+bool g_showAreaText = true;
+bool g_showAreaArrows = true;
 std::vector<std::string> g_copiedBgImages;
 int g_uiOpacity = 100;
 int g_bgBlur = 18;
@@ -376,6 +378,8 @@ void SaveConfig() {
     f << "bg_image=" << g_bgImagePath << "\n";
     f << "copy_bg_image=" << (g_copyBgImage ? 1 : 0) << "\n";
     f << "delete_old_bg_image=" << (g_deleteOldBgImage ? 1 : 0) << "\n";
+    f << "area_text=" << (g_showAreaText ? 1 : 0) << "\n";
+    f << "area_arrows=" << (g_showAreaArrows ? 1 : 0) << "\n";
     f << "start_with_windows=" << (g_startWithWindows ? 1 : 0) << "\n";
     f << "plugins_bypass=" << (g_pluginsBypass ? 1 : 0) << "\n";
     f << "reconstructor_enabled=" << (g_reconEnabled ? 1 : 0) << "\n";
@@ -648,6 +652,8 @@ void LoadConfig() {
             else if (key == "bg_image" || key == "background" || key == "wallpaper") { g_bgImagePath = valStr; }
             else if (key == "copy_bg_image" || key == "copy_bg") { g_copyBgImage = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "delete_old_bg_image" || key == "delete_old_bg") { g_deleteOldBgImage = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "area_text") { g_showAreaText = (std::atoi(valStr.c_str()) != 0); }
+            else if (key == "area_arrows") { g_showAreaArrows = (std::atoi(valStr.c_str()) != 0); }
             else if (key == "copied_bg_images") {
                 g_copiedBgImages.clear();
                 std::string s = valStr;

@@ -732,11 +732,22 @@ void ReaderThread(std::stop_token stoken) {
 
             int opened = 0;
             for (size_t i = 0; i < devPaths.size() && opened < MAX_ENDPOINTS; ++i) {
-                HANDLE hDev = OpenTabletHandle(devPaths[i], i == 0);
+                HANDLE hDev = INVALID_HANDLE_VALUE;
+                DWORD lastErr = 0;
+                // Devices whose vendor interface fails driver install (e.g.
+                // XP-Pen Deco Fun XS) re-enumerate constantly: the symlink
+                // vanishes between enumeration and open (err 2). Retry the
+                // same path briefly - it resolves as soon as the device is
+                // back, and a held handle stops the re-enumeration loop.
+                for (int attempt = 0; attempt < 3 && !stoken.stop_requested(); ++attempt) {
+                    hDev = OpenTabletHandle(devPaths[i], i == 0);
+                    if (hDev != INVALID_HANDLE_VALUE) break;
+                    lastErr = GetLastError();
+                    Sleep(120);
+                }
                 if (hDev == INVALID_HANDLE_VALUE) {
                     if (g_debugMode) {
-                        DWORD err = GetLastError();
-                        ous_log(LogLevel::DEBUG, "DEBUG", "Failed to open endpoint %zu (err %lu): %s", i, err, devPaths[i].c_str());
+                        ous_log(LogLevel::DEBUG, "DEBUG", "Failed to open endpoint %zu (err %lu): %s", i, lastErr, devPaths[i].c_str());
                     }
                     continue;
                 }

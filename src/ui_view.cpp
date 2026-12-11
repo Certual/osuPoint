@@ -1289,9 +1289,15 @@ static void DrawPreview(HDC hdc) {
         float cx = static_cast<float>(act_left + cfg.cx * s);
         float cy = static_cast<float>(act_top + cfg.cy * s);
         if (isClassic) {
-            // v0.1.0: small white dot at the center
+            // v0.1.0 center: diamond between a cross and a dot
+            Gdiplus::Point dia[4] = {
+                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) - 6),
+                Gdiplus::Point(static_cast<int>(cx) + 6, static_cast<int>(cy)),
+                Gdiplus::Point(static_cast<int>(cx), static_cast<int>(cy) + 6),
+                Gdiplus::Point(static_cast<int>(cx) - 6, static_cast<int>(cy))
+            };
             Gdiplus::SolidBrush centerDot(Gdiplus::Color(255, 255, 255, 255));
-            g.FillEllipse(&centerDot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+            g.FillPolygon(&centerDot, dia, 4);
         } else {
             Gdiplus::Pen centerPen(Gdiplus::Color(lineA, lineR, lineG, lineB), lineW);
             centerPen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -1336,24 +1342,16 @@ static void DrawPreview(HDC hdc) {
 
         SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
         if (isClassic) {
-            // v0.1.0 center: between a cross and a dot - filled circle with
-            // short cross tips poking out of it
+            // v0.1.0 center: pixelated diamond between a cross and a dot
+            POINT dia[4] = {
+                { g_previewCenter.x, g_previewCenter.y - 6 },
+                { g_previewCenter.x + 6, g_previewCenter.y },
+                { g_previewCenter.x, g_previewCenter.y + 6 },
+                { g_previewCenter.x - 6, g_previewCenter.y }
+            };
             HGDIOBJ oldDotBrush = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
-            Ellipse(hdc, g_previewCenter.x - 5, g_previewCenter.y - 5,
-                g_previewCenter.x + 5, g_previewCenter.y + 5);
+            Polygon(hdc, dia, 4);
             SelectObject(hdc, oldDotBrush);
-            HPEN tipPen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-            HGDIOBJ oldTipPen = SelectObject(hdc, tipPen);
-            MoveToEx(hdc, g_previewCenter.x - 8, g_previewCenter.y, NULL);
-            LineTo(hdc, g_previewCenter.x - 5, g_previewCenter.y);
-            MoveToEx(hdc, g_previewCenter.x + 5, g_previewCenter.y, NULL);
-            LineTo(hdc, g_previewCenter.x + 8, g_previewCenter.y);
-            MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y - 8, NULL);
-            LineTo(hdc, g_previewCenter.x, g_previewCenter.y - 5);
-            MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y + 5, NULL);
-            LineTo(hdc, g_previewCenter.x, g_previewCenter.y + 8);
-            SelectObject(hdc, oldTipPen);
-            DeleteObject(tipPen);
         } else {
             MoveToEx(hdc, g_previewCenter.x - 5, g_previewCenter.y, NULL);
             LineTo(hdc, g_previewCenter.x + 6, g_previewCenter.y);
@@ -1393,7 +1391,7 @@ static void DrawPreview(HDC hdc) {
         RECT mmRc = { static_cast<int>(bx2[1]) - 160, static_cast<int>(by2[1]) - 18,
                       static_cast<int>(bx2[1]) - 4, static_cast<int>(by2[1]) - 4 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(60, 60, 70));
+        SetTextColor(hdc, RGB(72, 72, 80));
         SelectObject(hdc, g_hFontTiny);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }

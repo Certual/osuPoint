@@ -1336,11 +1336,24 @@ static void DrawPreview(HDC hdc) {
 
         SelectObject(hdc, accentOutPen ? accentOutPen : g_hPenAccent);
         if (isClassic) {
-            // v0.1.0: small white dot at the center (no cross)
+            // v0.1.0 center: between a cross and a dot - filled circle with
+            // short cross tips poking out of it
             HGDIOBJ oldDotBrush = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
-            Ellipse(hdc, g_previewCenter.x - 3, g_previewCenter.y - 3,
-                g_previewCenter.x + 3, g_previewCenter.y + 3);
+            Ellipse(hdc, g_previewCenter.x - 5, g_previewCenter.y - 5,
+                g_previewCenter.x + 5, g_previewCenter.y + 5);
             SelectObject(hdc, oldDotBrush);
+            HPEN tipPen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+            HGDIOBJ oldTipPen = SelectObject(hdc, tipPen);
+            MoveToEx(hdc, g_previewCenter.x - 8, g_previewCenter.y, NULL);
+            LineTo(hdc, g_previewCenter.x - 5, g_previewCenter.y);
+            MoveToEx(hdc, g_previewCenter.x + 5, g_previewCenter.y, NULL);
+            LineTo(hdc, g_previewCenter.x + 8, g_previewCenter.y);
+            MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y - 8, NULL);
+            LineTo(hdc, g_previewCenter.x, g_previewCenter.y - 5);
+            MoveToEx(hdc, g_previewCenter.x, g_previewCenter.y + 5, NULL);
+            LineTo(hdc, g_previewCenter.x, g_previewCenter.y + 8);
+            SelectObject(hdc, oldTipPen);
+            DeleteObject(tipPen);
         } else {
             MoveToEx(hdc, g_previewCenter.x - 5, g_previewCenter.y, NULL);
             LineTo(hdc, g_previewCenter.x + 6, g_previewCenter.y);
@@ -1380,7 +1393,7 @@ static void DrawPreview(HDC hdc) {
         RECT mmRc = { static_cast<int>(bx2[1]) - 160, static_cast<int>(by2[1]) - 18,
                       static_cast<int>(bx2[1]) - 4, static_cast<int>(by2[1]) - 4 };
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(85, 85, 95));
+        SetTextColor(hdc, RGB(60, 60, 70));
         SelectObject(hdc, g_hFontTiny);
         DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
     }

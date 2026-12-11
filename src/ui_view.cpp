@@ -3872,8 +3872,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             if (isChecked) {
                 if (isClassicChk) {
-                    // retro style: inner filled square, 1px gap from the 1px border
-                    int inset = 2;
+                    // retro style: inner filled square, 2px gap from the 1px border
+                    int inset = 3;
                     RECT inner = { boxRc.left + inset, boxRc.top + inset,
                                    boxRc.right - inset, boxRc.bottom - inset };
                     HBRUSH innerBrush = CreateSolidBrush(g_colorAccent);

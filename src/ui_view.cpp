@@ -3417,6 +3417,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_pluginsBypass = !g_pluginsBypass;
             if (chkPluginsBypass) InvalidateRect(chkPluginsBypass, NULL, FALSE);
             InvalidateRect(hwnd, NULL, FALSE);
+            // SaveConfig() refreshes g_lastConfigTime, so CheckConfigFileReload()
+            // never sees this change — push the config into the pipeline directly
+            // (bumps g_cfgStore sequence so cachedPluginsActive is re-read).
+            TransformConfig cfg = g_cfgStore.Load();
+            SetTransform(cfg.width_mm, cfg.height_mm, cfg.cx, cfg.cy, cfg.rotation_deg, g_target_monitor_idx);
             SaveConfig();
         }
         if (LOWORD(wParam) == 1025) {

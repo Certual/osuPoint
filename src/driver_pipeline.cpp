@@ -555,6 +555,43 @@ HANDLE OpenTabletHandle(const std::string& devPath, bool isPrimary) noexcept {
     return hDevice;
 }
 
+// Re-resolve the symlink for the same HID interface (vid/pid/mi) after the
+// device re-enumerated. The instance part ("#8&36825cc1&0&0000") is stable per
+// port, but during a re-enumeration loop the symlink only resolves during
+// brief live windows - the path captured before may already be stale (err 2),
+// so a retry loop must pick up the freshly registered one.
+static void RefreshDevicePath(std::string& ioPath) noexcept {
+    const std::string key = ToLower(ioPath);
+    const size_t vidPos = key.find("vid_");
+    const size_t miPos = key.find("&mi_", vidPos);
+    if (vidPos == std::string::npos || miPos == std::string::npos) return;
+    const size_t miEnd = key.find('#', miPos);
+    if (miEnd == std::string::npos) return;
+    const std::string ifaceKey = key.substr(vidPos, miEnd - vidPos); // "vid_...&pid_...&mi_0X"
+
+    GUID hidGuid;
+    HidD_GetHidGuid(&hidGuid);
+    HDEVINFO devInfo = SetupDiGetClassDevsW(&hidGuid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (devInfo == INVALID_HANDLE_VALUE) return;
+    SP_DEVICE_INTERFACE_DATA devData{ sizeof(SP_DEVICE_INTERFACE_DATA) };
+    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(devInfo, nullptr, &hidGuid, i, &devData); ++i) {
+        DWORD reqSize = 0;
+        SetupDiGetDeviceInterfaceDetailW(devInfo, &devData, nullptr, 0, &reqSize, nullptr);
+        if (reqSize == 0) continue;
+        std::vector<BYTE> detailBuf(reqSize);
+        auto detail = reinterpret_cast<PSP_DEVICE_INTERFACE_DETAIL_DATA_W>(detailBuf.data());
+        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        if (!SetupDiGetDeviceInterfaceDetailW(devInfo, &devData, detail, reqSize, nullptr, nullptr)) continue;
+
+        std::wstring wPath(detail->DevicePath);
+        if (ToLower(Utf16ToUtf8(wPath)).find(ifaceKey) != std::string::npos) {
+            ioPath = Utf16ToUtf8(wPath);
+            break;
+        }
+    }
+    SetupDiDestroyDeviceInfoList(devInfo);
+}
+
 void ReaderThread(std::stop_token stoken) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
@@ -736,14 +773,19 @@ void ReaderThread(std::stop_token stoken) {
                 DWORD lastErr = 0;
                 // Devices whose vendor interface fails driver install (e.g.
                 // XP-Pen Deco Fun XS) re-enumerate constantly: the symlink
-                // vanishes between enumeration and open (err 2). Retry the
-                // same path briefly - it resolves as soon as the device is
-                // back, and a held handle stops the re-enumeration loop.
-                for (int attempt = 0; attempt < 3 && !stoken.stop_requested(); ++attempt) {
+                // vanishes between enumeration and open (err 2). Retry for
+                // several seconds, refreshing the path from a fresh SetupDi
+                // enumeration - a held handle stops the re-enumeration loop.
+                for (int attempt = 0; attempt < 24 && !stoken.stop_requested(); ++attempt) {
                     hDev = OpenTabletHandle(devPaths[i], i == 0);
                     if (hDev != INVALID_HANDLE_VALUE) break;
                     lastErr = GetLastError();
-                    Sleep(120);
+                    if (lastErr == ERROR_FILE_NOT_FOUND) {
+                        RefreshDevicePath(devPaths[i]);
+                        Sleep(250);
+                    } else {
+                        Sleep(120);
+                    }
                 }
                 if (hDev == INVALID_HANDLE_VALUE) {
                     if (g_debugMode) {

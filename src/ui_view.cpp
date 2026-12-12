@@ -1400,12 +1400,12 @@ static void DrawPreview(HDC hdc) {
         // sits clear of the bottom-right bracket (inset 6 + 4 px gap both ways)
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(act_left + active_w) - 166, static_cast<int>(act_top + active_h) - 24,
-                      static_cast<int>(act_left + active_w) - 10, static_cast<int>(act_top + active_h) - 10 };
+        RECT mmRc = { static_cast<int>(act_left + active_w) - 166, static_cast<int>(act_top + active_h) - 20,
+                      static_cast<int>(act_left + active_w) - 10, static_cast<int>(act_top + active_h) - 6 };
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, mmCol);
         SelectObject(hdc, g_hFontTiny);
-        DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE);
+        DrawTextA(hdc, mmBuf, -1, &mmRc, DT_RIGHT | DT_SINGLELINE | DT_BOTTOM);
     }
 }
 

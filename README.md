@@ -34,6 +34,14 @@ osu!Point bypasses the Windows input pipeline: it parses raw HID reports directl
 3. Run the exe. `config.ini` is created next to it and hot-reloads automatically.
 4. Optional: enable **Start Win** (Settings → Look) for autostart with Windows.
 
+## NVIDIA Control Panel (recommended for osu!)
+
+For the lowest latency on NVIDIA GPUs, open **NVIDIA Control Panel** and:
+
+1. **Manage 3D Settings → Low Latency Mode** → `Ultra` (frames are flushed right before the game reads them, minimal render queue).
+2. **Manage 3D Settings → Threaded optimization** → `Off` (prevents the driver from offloading shader work to a second thread, which adds frame scheduling jitter).
+3. On `osu!.exe`: **Properties → Compatibility** tab → check **Disable fullscreen optimizations** (stops Windows from wrapping exclusive fullscreen in a borderless composition layer).
+
 ## Plugin Manager
 
 Settings → Tune → **Plugin Manager** configures the input pipeline per plugin:

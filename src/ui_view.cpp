@@ -1396,11 +1396,12 @@ static void DrawPreview(HDC hdc) {
         }
     }
     if (g_showAreaText) {
-        // area size in mm, raised to the bracket level, same muted color
+        // area size in mm, raised to the bracket level, same muted color;
+        // sits clear of the bottom-right bracket (inset 6 + 4 px gap both ways)
         char mmBuf[64];
         snprintf(mmBuf, sizeof(mmBuf), "%.1f x %.1f mm", cfg.width_mm, cfg.height_mm);
-        RECT mmRc = { static_cast<int>(act_left + active_w) - 160, static_cast<int>(act_top + active_h) - 18,
-                      static_cast<int>(act_left + active_w) - 4, static_cast<int>(act_top + active_h) - 4 };
+        RECT mmRc = { static_cast<int>(act_left + active_w) - 166, static_cast<int>(act_top + active_h) - 24,
+                      static_cast<int>(act_left + active_w) - 10, static_cast<int>(act_top + active_h) - 10 };
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, mmCol);
         SelectObject(hdc, g_hFontTiny);

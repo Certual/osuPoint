@@ -321,6 +321,12 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
 
                         HANDLE hTestOpen = CreateFileW(detail->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
                         c.can_open = (hTestOpen != INVALID_HANDLE_VALUE);
+                        if (g_debugMode) {
+                            DWORD rdErr = c.can_open ? 0 : GetLastError();
+                            ous_log(LogLevel::DEBUG, "DIAG", "cand mi=%d usage=%04X/%04X inLen=%d open0=OK openRD=%s(err %lu): %s",
+                                    c.mi_index, c.caps.UsagePage, c.caps.Usage, c.caps.InputReportByteLength,
+                                    c.can_open ? "OK" : "FAIL", rdErr, c.path.c_str());
+                        }
                         if (hTestOpen != INVALID_HANDLE_VALUE) {
                             CloseHandle(hTestOpen);
                         }
@@ -464,8 +470,14 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
 
     if (!bestPath.empty()) {
         HANDLE hProbe = CreateFileW(Utf8ToUtf16(bestPath).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (g_debugMode && hProbe == INVALID_HANDLE_VALUE) {
+            ous_log(LogLevel::DEBUG, "DIAG", "probe openRD failed (err %lu): %s", GetLastError(), bestPath.c_str());
+        }
         if (hProbe == INVALID_HANDLE_VALUE) {
             hProbe = CreateFileW(Utf8ToUtf16(bestPath).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (g_debugMode && hProbe != INVALID_HANDLE_VALUE) {
+                ous_log(LogLevel::DEBUG, "DIAG", "probe open0 fallback succeeded (read access unavailable)");
+            }
         }
         if (hProbe != INVALID_HANDLE_VALUE) {
             PHIDP_PREPARSED_DATA ppData = nullptr;
@@ -780,6 +792,9 @@ void ReaderThread(std::stop_token stoken) {
                     hDev = OpenTabletHandle(devPaths[i], i == 0);
                     if (hDev != INVALID_HANDLE_VALUE) break;
                     lastErr = GetLastError();
+                    if (g_debugMode && attempt == 0) {
+                        ous_log(LogLevel::DEBUG, "DIAG", "endpoint %zu first open attempt failed (err %lu), starting retry loop", i, lastErr);
+                    }
                     if (lastErr == ERROR_FILE_NOT_FOUND) {
                         RefreshDevicePath(devPaths[i]);
                         Sleep(250);

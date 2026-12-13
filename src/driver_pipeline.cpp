@@ -415,42 +415,6 @@ std::vector<std::string> DetectAndInitTablet(bool list_devices) {
         }
     }
 
-    // Experimental (issue #6): an XP-Pen device stuck in a re-enumeration
-    // loop sometimes only exposes its alternate vendor identity (PID 0xFFF1)
-    // with an openable FF00 vendor interface, while the profile-matched
-    // digitizer interface never accepts read access (err 2). If the profile
-    // endpoint cannot be opened right now but such a vendor interface can,
-    // fall back to it. Healthy setups never hit this: the profile endpoint
-    // opens and the fallback never triggers.
-    if (!bestPath.empty()) {
-        HANDLE hPrimary = CreateFileW(Utf8ToUtf16(bestPath).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (hPrimary != INVALID_HANDLE_VALUE) {
-            CloseHandle(hPrimary);
-        } else {
-            for (const auto& c : candidates) {
-                if (c.vid == VendorID::XPPen && c.pid == 0xFFF1 && c.can_open && c.caps.UsagePage >= 0xFF00) {
-                    for (const auto& spec : allSpecs) {
-                        if (spec.vid == VendorID::XPPen && spec.pid == 0x0930) {
-                            bestSpec = spec;
-                            break;
-                        }
-                    }
-                    bestSpec.vid = c.vid;
-                    bestSpec.pid = c.pid;
-                    bestSpec.report_len = c.caps.InputReportByteLength;
-                    bestSpec.name += " (vendor mode)";
-                    bestPath = c.path;
-                    bestTotal = 100;
-                    if (g_debugMode) {
-                        InitPinnedConsoleHeader();
-                        ous_log(LogLevel::DEBUG, "DIAG", "primary endpoint not openable, falling back to XP-Pen vendor mode (PID 0xFFF1): %s", c.path.c_str());
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
     if (bestPath.empty()) {
         for (const auto& c : candidates) {
             if (c.caps.UsagePage == 0x000D && (c.caps.Usage == 0x0002 || c.caps.Usage == 0x0001) && c.can_open) {

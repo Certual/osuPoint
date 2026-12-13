@@ -785,10 +785,11 @@ void ReaderThread(std::stop_token stoken) {
                 DWORD lastErr = 0;
                 // Devices whose vendor interface fails driver install (e.g.
                 // XP-Pen Deco Fun XS) re-enumerate constantly: the symlink
-                // vanishes between enumeration and open (err 2). Retry for
-                // several seconds, refreshing the path from a fresh SetupDi
-                // enumeration - a held handle stops the re-enumeration loop.
-                for (int attempt = 0; attempt < 24 && !stoken.stop_requested(); ++attempt) {
+                // vanishes between enumeration and open (err 2). The live
+                // window may be as short as tens of ms, so spin fast (10ms)
+                // and only re-run the expensive SetupDi re-enumeration every
+                // ~500ms - a held handle stops the re-enumeration loop.
+                for (int attempt = 0; attempt < 500 && !stoken.stop_requested(); ++attempt) {
                     hDev = OpenTabletHandle(devPaths[i], i == 0);
                     if (hDev != INVALID_HANDLE_VALUE) break;
                     lastErr = GetLastError();
@@ -796,10 +797,14 @@ void ReaderThread(std::stop_token stoken) {
                         ous_log(LogLevel::DEBUG, "DIAG", "endpoint %zu first open attempt failed (err %lu), starting retry loop", i, lastErr);
                     }
                     if (lastErr == ERROR_FILE_NOT_FOUND) {
-                        RefreshDevicePath(devPaths[i]);
-                        Sleep(250);
+                        if (attempt % 50 == 49) {
+                            RefreshDevicePath(devPaths[i]);
+                            Sleep(10);
+                        } else {
+                            Sleep(10);
+                        }
                     } else {
-                        Sleep(120);
+                        Sleep(10);
                     }
                 }
                 if (hDev == INVALID_HANDLE_VALUE) {
